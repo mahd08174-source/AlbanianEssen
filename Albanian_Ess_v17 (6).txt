@@ -1,0 +1,4279 @@
+print("[Albanians] script started")
+local Players            = game:GetService("Players")
+local Workspace          = game:GetService("Workspace")
+local TextChatService    = game:GetService("TextChatService")
+local CoreGui            = game:GetService("CoreGui")
+local TweenService       = game:GetService("TweenService")
+local UserInputService   = game:GetService("UserInputService")
+local RunService         = game:GetService("RunService")
+local PathfindingService = game:GetService("PathfindingService")
+local HttpService        = game:GetService("HttpService")
+local okVIM, VIM         = pcall(game.GetService, game, "VirtualInputManager")
+local lp = Players.LocalPlayer
+local CONFIG = {
+OpenHold      = 0.5,
+DragThreshold = 10,
+DragSmoothing = 18,
+ScaleMin      = 50,
+ScaleMax      = 100,
+ScaleStep     = 10,
+NotifTime     = 5,
+TickMove      = 0.6,
+NotifMargin   = 16,
+MaxToasts     = 3,
+TriggerText   = "fever has ended",
+Path          = { "ScreenGui", "CoinShopFrame", "ShopFrame", "Page1", "NotesFromFever", "Buy" },
+CoinsPath     = { "ScreenGui", "CoinShopFrame", "CurrentCoins" },
+FeverPath     = { "SpawnRegion", "ActualSpawnFloor", "BillboardGui", "Fever" },
+FeverOffFormat = "collect .- more notes",
+BlockedText   = "already activated",
+CostPerBuy    = 125,
+Clicks        = 5,
+ClickDelay    = 0.35,
+PreDelay      = 0.6,
+ReadyTimeout  = 4,
+WaypointDist  = 3,
+ArriveDist    = 5,
+StuckTime     = 1.5,
+BlacklistTime = 6,
+KeyDeadzone   = 0.35,
+JumpHeight    = 2.5,
+JumpStuck     = 0.5,
+SpawnPos      = Vector3.new(0, 23, 0),
+SpawnNear     = 30,
+ResetCost     = 6,
+ResetCooldown = 4,
+PrestigeInterval = 0.1,
+LpDelay       = 0,
+SwingInterval = 0,
+SwordName     = "Sword",
+BombName      = "BombTool",
+SpeedMax      = 35,
+SpeedDefault  = 35,
+JoySpeed      = 120,
+TpRange       = 10,
+AfkInterval   = 60,
+}
+local AGENT = { AgentRadius = 2, AgentHeight = 5, AgentCanJump = true, AgentCanClimb = false }
+local BG          = Color3.fromRGB(18, 18, 22)
+local ROW_BG      = Color3.fromRGB(40, 40, 48)
+local BOX_BG      = Color3.fromRGB(28, 28, 34)
+local TAB_ON      = Color3.fromRGB(70, 70, 82)
+local TAB_OFF     = Color3.fromRGB(38, 38, 46)
+local SWITCH_ON   = Color3.new(1, 1, 1)
+local SWITCH_OFF  = Color3.fromRGB(80, 80, 90)
+local GREY        = Color3.fromRGB(170, 170, 180)
+local RED         = Color3.fromRGB(235, 70, 70)
+local BLUE        = Color3.fromRGB(110, 160, 255)
+local WIN_SIZE    = Vector2.new(340, 260)
+local LAUNCH_SIZE = 43
+local NOTIF_SIZE  = Vector2.new(290, 56)
+local CORNER      = UDim.new(0, 8)
+local KINDS = {
+ok    = { color = Color3.fromRGB(70, 220, 120), icon = "+" },
+info  = { color = BLUE,      icon = "i" },
+error = { color = RED,       icon = "!" },
+}
+local env = (getgenv and getgenv()) or _G
+if env.__AlbaniansStop then pcall(env.__AlbaniansStop) end
+local alive = true
+local conns, gui = {}, nil
+local notifGen = 0
+local releaseAll
+local function bind(signal, fn)
+local c = signal:Connect(fn)
+conns[#conns + 1] = c
+return c
+end
+env.__AlbaniansStop = function()
+alive = false
+notifGen += 1
+for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+if releaseAll then pcall(releaseAll) end
+if gui then pcall(function() gui:Destroy() end) end
+end
+local state = { rejoin = false, prestige = false, walk = false, fever = false, swing = false, bomb = false, speed = false, rubies = false }
+local ui = { notifTweens = {}, scales = {}, scaleValue = 0.9, locked = false }
+ui.run = function(f) return f() end -- runs a block in its own function so its locals stay off the main chunk
+local SAVE_FILE = "AlbaniansEssentials.json"
+local canFile = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+local saved = {}
+if canFile then
+local ok, data = pcall(function()
+if isfile(SAVE_FILE) then
+return HttpService:JSONDecode(readfile(SAVE_FILE))
+end
+end)
+if ok and type(data) == "table" then saved = data end
+end
+for _, k in ipairs({ "pos", "toggles", "panels", "tracedUsers", "genTrace", "config", "lpAmounts" }) do
+if type(saved[k]) ~= "table" then saved[k] = {} end
+end
+for k, v in pairs(CONFIG) do
+local t = type(v)
+if t == "number" or t == "string" or t == "boolean" then
+if saved.config[k] ~= nil and type(saved.config[k]) == t then
+CONFIG[k] = saved.config[k]
+else
+saved.config[k] = v
+end
+end
+end
+if CONFIG.PrestigeInterval >= 3 then CONFIG.PrestigeInterval = 0.1 saved.config.PrestigeInterval = 0.1 end
+if CONFIG.JoySpeed <= 40 then CONFIG.JoySpeed = 120 saved.config.JoySpeed = 120 end
+local function saveNow()
+if not canFile then return end
+pcall(function() writefile(SAVE_FILE, HttpService:JSONEncode(saved)) end)
+end
+local saveQueued = false
+local function save()
+if saveQueued then return end
+saveQueued = true
+task.delay(0.5, function()
+saveQueued = false
+saveNow()
+end)
+end
+local function savePos(key, p)
+saved.pos[key] = { p.X.Scale, p.X.Offset, p.Y.Scale, p.Y.Offset }
+save()
+end
+local function loadPos(key, default)
+local p = saved.pos[key]
+if type(p) == "table" and #p == 4 then
+return UDim2.new(p[1], p[2], p[3], p[4])
+end
+return default
+end
+local function wantOn(key, default)
+local v = saved.toggles[key]
+if v == nil then return default end
+return v == true
+end
+ui.run(function()
+local prevStop = env.__AlbaniansStop
+env.__AlbaniansStop = function()
+pcall(saveNow)
+prevStop()
+end
+end)
+ui.locked = saved.locked == true
+ui.scaleValue = math.clamp(tonumber(saved.uiPct) or 90, CONFIG.ScaleMin, CONFIG.ScaleMax) / 100
+local fadeInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local function tween(obj, props, info)
+local t = TweenService:Create(obj, info or fadeInfo, props)
+t:Play()
+return t
+end
+local function stroke(obj, transparency)
+local s = Instance.new("UIStroke")
+s.Color = Color3.new(1, 1, 1)
+s.Transparency = transparency or 0.9
+s.Thickness = 1
+s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+s.Parent = obj
+return s
+end
+local function addScale(frame)
+local s = Instance.new("UIScale")
+s.Scale = ui.scaleValue
+s.Parent = frame
+ui.scales[#ui.scales + 1] = s
+return s
+end
+local function makeDrag(handle, target, scaleObj, key)
+local dragging, startIn, startPos
+bind(handle.InputBegan, function(input)
+if ui.locked then return end
+local t = input.UserInputType
+if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+dragging = input
+startIn = Vector2.new(input.Position.X, input.Position.Y)
+startPos = target.Position
+end)
+bind(UserInputService.InputChanged, function(input)
+if not dragging then return end
+if ui.locked then dragging = nil return end
+local isMouse = input.UserInputType == Enum.UserInputType.MouseMovement
+and dragging.UserInputType == Enum.UserInputType.MouseButton1
+if not (isMouse or input == dragging) then return end
+local sc = scaleObj and scaleObj.Scale or 1
+local d = (Vector2.new(input.Position.X, input.Position.Y) - startIn) / math.max(sc, 0.01)
+target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+end)
+bind(UserInputService.InputEnded, function(input)
+if dragging and (input == dragging or (dragging.UserInputType == Enum.UserInputType.MouseButton1
+and input.UserInputType == Enum.UserInputType.MouseButton1)) then
+dragging = nil
+if key then savePos(key, target.Position) end
+end
+end)
+end
+local function fadeProps(inst)
+local p = {}
+if inst:IsA("GuiObject") then p[#p + 1] = "BackgroundTransparency" end
+if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
+p[#p + 1] = "TextTransparency"
+p[#p + 1] = "TextStrokeTransparency"
+end
+if inst:IsA("ImageLabel") or inst:IsA("ImageButton") then p[#p + 1] = "ImageTransparency" end
+if inst:IsA("ScrollingFrame") then p[#p + 1] = "ScrollBarImageTransparency" end
+if inst:IsA("UIStroke") then p[#p + 1] = "Transparency" end
+return p
+end
+local function makeFader(root, startHidden)
+local orig, hidden = {}, startHidden
+local function track(inst)
+if orig[inst] then return end
+local props = fadeProps(inst)
+if #props == 0 then return end
+local o = {}
+for _, pr in ipairs(props) do
+o[pr] = inst[pr]
+if hidden then inst[pr] = 1 end
+end
+orig[inst] = o
+end
+track(root)
+for _, d in ipairs(root:GetDescendants()) do track(d) end
+root.DescendantAdded:Connect(track)
+return function(show, info)
+hidden = not show
+for inst, o in pairs(orig) do
+if inst.Parent then
+local goal = {}
+for pr, v in pairs(o) do goal[pr] = show and v or 1 end
+tween(inst, goal, info)
+else
+orig[inst] = nil
+end
+end
+end
+end
+local function clampLauncher(v)
+local cam = Workspace.CurrentCamera
+if not cam then return v end
+local vp = cam.ViewportSize
+return Vector2.new(
+math.clamp(v.X, 0, math.max(0, vp.X - LAUNCH_SIZE)),
+math.clamp(v.Y, 0, math.max(0, vp.Y - LAUNCH_SIZE))
+)
+end
+local function buildUI()
+gui = Instance.new("ScreenGui")
+gui.Name = "AlbaniansEssentials"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 999
+gui.IgnoreGuiInset = true
+for _, getParent in ipairs({
+function() return gethui and gethui() end,
+function() return CoreGui end,
+function() return lp:WaitForChild("PlayerGui", 5) end,
+}) do
+local ok, parent = pcall(getParent)
+if ok and parent and pcall(function() gui.Parent = parent end) and gui.Parent then break end
+end
+local win = Instance.new("Frame")
+win.Name = "Window"
+win.AnchorPoint = Vector2.new(1, 0)
+win.Position = loadPos("window", UDim2.new(1, -3, 0, 388))
+win.Size = UDim2.fromOffset(WIN_SIZE.X, WIN_SIZE.Y)
+win.BackgroundColor3 = BG
+win.BackgroundTransparency = 0.25
+win.BorderSizePixel = 0
+win.Active = true
+win.Visible = false
+win.Parent = gui
+Instance.new("UICorner", win).CornerRadius = UDim.new(0, 6)
+local winScale = addScale(win)
+local fadeWin = makeFader(win, true)
+stroke(win)
+local winOpen, winGen = false, 0
+local function toggleWindow(instant)
+winOpen = not winOpen
+winGen += 1
+local gen = winGen
+if not ui.uiHidden then
+saved.windowOpen = winOpen
+save()
+end
+if winOpen then
+win.Visible = true
+fadeWin(true, instant == true and TweenInfo.new(0)
+or TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out))
+else
+fadeWin(false, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In))
+task.delay(0.25, function()
+if gen == winGen and not winOpen then win.Visible = false end
+end)
+end
+end
+ui.toggleWindow = toggleWindow
+ui.isOpen = function() return winOpen end
+local dragBar = Instance.new("Frame")
+dragBar.BackgroundTransparency = 1
+dragBar.Size = UDim2.new(1, 0, 0, 36)
+dragBar.Active = true
+dragBar.Parent = win
+makeDrag(dragBar, win, winScale, "window")
+local title = Instance.new("TextLabel")
+title.BackgroundTransparency = 1
+title.Position = UDim2.fromOffset(12, 9)
+title.Size = UDim2.fromOffset(140, 18)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 13
+title.TextColor3 = Color3.new(1, 1, 1)
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Text = "Albanians Essentials"
+title.Parent = win
+local game_ = Instance.new("TextLabel")
+game_.BackgroundTransparency = 1
+game_.Position = UDim2.fromOffset(150, 10)
+game_.Size = UDim2.new(1, -226, 0, 16)
+game_.Font = Enum.Font.Gotham
+game_.TextSize = 10
+game_.TextColor3 = GREY
+game_.TextXAlignment = Enum.TextXAlignment.Left
+game_.TextTruncate = Enum.TextTruncate.AtEnd
+game_.Text = "Cashflow Legacy"
+game_.Parent = win
+local function headBtn(text, pos, size)
+local b = Instance.new("TextButton")
+b.AutoButtonColor = false
+b.BackgroundColor3 = ROW_BG
+b.BackgroundTransparency = 0.35
+b.BorderSizePixel = 0
+b.Font = Enum.Font.GothamBold
+b.TextSize = 12
+b.TextColor3 = Color3.new(1, 1, 1)
+b.Text = text
+b.Position = pos
+b.Size = size
+b.Parent = win
+Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+return b
+end
+local lockBtn = headBtn(ui.locked and "\u{1F512}" or "\u{1F513}", UDim2.new(1, -66, 0, 6), UDim2.fromOffset(28, 24))
+bind(lockBtn.MouseButton1Click, function()
+ui.locked = not ui.locked
+lockBtn.Text = ui.locked and "\u{1F512}" or "\u{1F513}"
+saved.locked = ui.locked
+save()
+end)
+local closeBtn = headBtn("X", UDim2.new(1, -34, 0, 6), UDim2.fromOffset(24, 24))
+bind(closeBtn.MouseButton1Click, function() toggleWindow() end)
+local divider = Instance.new("Frame")
+divider.BackgroundColor3 = Color3.new(1, 1, 1)
+divider.BackgroundTransparency = 0.88
+divider.BorderSizePixel = 0
+divider.Position = UDim2.fromOffset(0, 36)
+divider.Size = UDim2.new(1, 0, 0, 2)
+divider.Parent = win
+local tabBar = Instance.new("Frame")
+tabBar.BackgroundTransparency = 1
+tabBar.Position = UDim2.fromOffset(10, 46)
+tabBar.Size = UDim2.new(1, -20, 0, 26)
+tabBar.Parent = win
+local tabLayout = Instance.new("UIListLayout")
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.Padding = UDim.new(0, 6)
+tabLayout.Parent = tabBar
+local pageBox = Instance.new("Frame")
+pageBox.BackgroundColor3 = BOX_BG
+pageBox.BackgroundTransparency = 0.4
+pageBox.BorderSizePixel = 0
+pageBox.Position = UDim2.fromOffset(10, 80)
+pageBox.Size = UDim2.new(1, -20, 1, -90)
+pageBox.Parent = win
+Instance.new("UICorner", pageBox).CornerRadius = UDim.new(0, 6)
+stroke(pageBox, 0.9)
+local tabs = {}
+local function selectTab(name)
+if not tabs[name] then return end
+saved.tab = name
+save()
+for n, t in pairs(tabs) do
+local on = n == name
+t.page.Visible = on
+tween(t.btn, { BackgroundColor3 = on and TAB_ON or TAB_OFF })
+tween(t.btn, { TextColor3 = on and Color3.new(1, 1, 1) or GREY })
+end
+end
+local function addTab(name)
+local btn = Instance.new("TextButton")
+btn.Size = UDim2.new(0.2, -5, 1, 0)
+btn.AutoButtonColor = false
+btn.BackgroundColor3 = TAB_OFF
+btn.BorderSizePixel = 0
+btn.Font = Enum.Font.GothamBold
+btn.TextSize = 11
+btn.TextColor3 = GREY
+btn.Text = name
+btn.Parent = tabBar
+Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+local page = Instance.new("ScrollingFrame")
+page.BackgroundTransparency = 1
+page.BorderSizePixel = 0
+page.Position = UDim2.fromOffset(4, 4)
+page.Size = UDim2.new(1, -8, 1, -8)
+page.CanvasSize = UDim2.new()
+page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+page.ScrollingDirection = Enum.ScrollingDirection.Y
+page.ScrollingEnabled = true
+page.ScrollBarThickness = 4
+page.ScrollBarImageColor3 = GREY
+page.Visible = false
+page.Parent = pageBox
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 6)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = page
+local pad = Instance.new("UIPadding")
+pad.PaddingBottom = UDim.new(0, 8)
+pad.Parent = page
+tabs[name] = { btn = btn, page = page }
+bind(btn.MouseButton1Click, function() selectTab(name) end)
+return page
+end
+local function addNote(page, text)
+local l = Instance.new("TextLabel")
+l.BackgroundTransparency = 1
+l.Size = UDim2.new(1, -6, 0, 30)
+l.Font = Enum.Font.Gotham
+l.TextSize = 11
+l.TextColor3 = GREY
+l.Text = text
+l.LayoutOrder = #page:GetChildren()
+l.Parent = page
+end
+local function addToggle(page, name, subText, onChange, key)
+local row = Instance.new("Frame")
+row.Size = UDim2.new(1, -6, 0, 44)
+row.BackgroundColor3 = ROW_BG
+row.BackgroundTransparency = 0.35
+row.BorderSizePixel = 0
+row.LayoutOrder = #page:GetChildren()
+row.Parent = page
+Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+local label = Instance.new("TextLabel")
+label.BackgroundTransparency = 1
+label.Position = UDim2.fromOffset(10, 6)
+label.Size = UDim2.new(1, -70, 0, 16)
+label.Font = Enum.Font.GothamMedium
+label.TextSize = 13
+label.TextColor3 = Color3.new(1, 1, 1)
+label.TextXAlignment = Enum.TextXAlignment.Left
+label.Text = name
+label.Parent = row
+local sub = Instance.new("TextLabel")
+sub.BackgroundTransparency = 1
+sub.Position = UDim2.fromOffset(10, 23)
+sub.Size = UDim2.new(1, -70, 0, 14)
+sub.Font = Enum.Font.Gotham
+sub.TextSize = 11
+sub.TextColor3 = GREY
+sub.TextXAlignment = Enum.TextXAlignment.Left
+sub.TextTruncate = Enum.TextTruncate.AtEnd
+sub.Text = subText
+sub.Parent = row
+local sw = Instance.new("TextButton")
+sw.Text = ""
+sw.AutoButtonColor = false
+sw.AnchorPoint = Vector2.new(1, 0.5)
+sw.Position = UDim2.new(1, -10, 0.5, 0)
+sw.Size = UDim2.fromOffset(38, 20)
+sw.BackgroundColor3 = SWITCH_OFF
+sw.BorderSizePixel = 0
+sw.Parent = row
+Instance.new("UICorner", sw).CornerRadius = UDim.new(1, 0)
+local knob = Instance.new("Frame")
+knob.Position = UDim2.fromOffset(3, 3)
+knob.Size = UDim2.fromOffset(14, 14)
+knob.BackgroundColor3 = Color3.new(1, 1, 1)
+knob.BorderSizePixel = 0
+knob.Parent = sw
+Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+local on = false
+local function set(v)
+on = v
+tween(sw, { BackgroundColor3 = v and SWITCH_ON or SWITCH_OFF })
+tween(knob, { Position = UDim2.fromOffset(v and 21 or 3, 3), BackgroundColor3 = v and BG or Color3.new(1, 1, 1) })
+end
+bind(sw.MouseButton1Click, function()
+set(not on)
+if key then
+saved.toggles[key] = on
+save()
+end
+onChange(on)
+end)
+local function fire(v)
+set(v)
+onChange(v)
+end
+return { set = set, sub = sub, fire = fire, row = row, label = label }
+end
+local launcher = Instance.new("Frame")
+launcher.Name = "Launcher"
+launcher.Size = UDim2.fromOffset(LAUNCH_SIZE, LAUNCH_SIZE)
+launcher.BackgroundColor3 = BG
+launcher.BackgroundTransparency = 0.15
+launcher.BorderSizePixel = 0
+launcher.Active = true
+launcher.Parent = gui
+Instance.new("UICorner", launcher).CornerRadius = CORNER
+stroke(launcher, 0.8)
+local launchText = Instance.new("TextLabel")
+launchText.BackgroundTransparency = 1
+launchText.Size = UDim2.fromScale(1, 1)
+launchText.Font = Enum.Font.GothamBold
+launchText.TextSize = 14
+launchText.TextColor3 = Color3.new(1, 1, 1)
+launchText.Text = "AE"
+launchText.Parent = launcher
+local vp = (Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize) or Vector2.new(800, 600)
+local lpos
+if type(saved.launcher) == "table" and tonumber(saved.launcher[1]) and tonumber(saved.launcher[2]) then
+lpos = clampLauncher(Vector2.new(saved.launcher[1], saved.launcher[2]))
+else
+lpos = clampLauncher(Vector2.new(vp.X - LAUNCH_SIZE - 11, 319))
+end
+launcher.Position = UDim2.fromOffset(lpos.X, lpos.Y)
+local TOG_W, TOG_GAP, BOMB_W = 84, 4, 56
+local togBtn = Instance.new("TextButton")
+togBtn.Name = "UIToggleButton"
+togBtn.Size = UDim2.fromOffset(TOG_W, LAUNCH_SIZE)
+togBtn.AutoButtonColor = false
+togBtn.BackgroundColor3 = BG
+togBtn.BackgroundTransparency = 0.15
+togBtn.BorderSizePixel = 0
+togBtn.Font = Enum.Font.GothamBold
+togBtn.TextSize = 12
+togBtn.TextColor3 = Color3.new(1, 1, 1)
+togBtn.Text = "UI Toggle"
+togBtn.Parent = gui
+Instance.new("UICorner", togBtn).CornerRadius = CORNER
+stroke(togBtn, 0.8)
+local function placeToggle(p)
+local tx, bx
+if p.X - TOG_W - TOG_GAP - BOMB_W - TOG_GAP >= 0 then
+tx = p.X - TOG_W - TOG_GAP
+bx = tx - BOMB_W - TOG_GAP
+else
+tx = p.X + LAUNCH_SIZE + TOG_GAP
+bx = tx + TOG_W + TOG_GAP
+end
+togBtn.Position = UDim2.fromOffset(tx, p.Y)
+if ui.bombBtn then ui.bombBtn.Position = UDim2.fromOffset(bx, p.Y) end
+end
+placeToggle(lpos)
+bind(togBtn.MouseButton1Click, function()
+if ui.onUiToggle then ui.onUiToggle() end
+end)
+ui.paintUiToggle = function(hidden)
+tween(togBtn, { BackgroundColor3 = hidden and TAB_ON or BG })
+end
+local active, activeInput, startInput, startPos
+local dragging, holdDone = false, false
+local pressTime = 0
+local tgt, cur = lpos, lpos
+bind(launcher.InputBegan, function(input)
+if active then return end
+local t = input.UserInputType
+if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+active, activeInput = true, input
+startInput = Vector2.new(input.Position.X, input.Position.Y)
+startPos = cur
+dragging, holdDone = false, false
+pressTime = os.clock()
+end)
+bind(UserInputService.InputChanged, function(input)
+if not active then return end
+local isMouse = input.UserInputType == Enum.UserInputType.MouseMovement
+and activeInput.UserInputType == Enum.UserInputType.MouseButton1
+if not (isMouse or input == activeInput) then return end
+local pos = Vector2.new(input.Position.X, input.Position.Y)
+local delta = pos - startInput
+if not dragging and delta.Magnitude >= CONFIG.DragThreshold then
+dragging = true
+startInput, startPos = pos, cur
+delta = Vector2.zero
+end
+if dragging then
+tgt = clampLauncher(startPos + delta)
+end
+end)
+bind(UserInputService.InputEnded, function(input)
+if not active then return end
+local sameMouse = activeInput.UserInputType == Enum.UserInputType.MouseButton1
+and input.UserInputType == Enum.UserInputType.MouseButton1
+if input == activeInput or sameMouse then
+if dragging then
+saved.launcher = { tgt.X, tgt.Y }
+save()
+end
+if not dragging and not ui.uiHidden then toggleWindow() end
+active, activeInput = false, nil
+end
+end)
+bind(RunService.RenderStepped, function(dt)
+if cur ~= tgt then
+if (tgt - cur).Magnitude < 0.05 then
+cur = tgt
+else
+cur = cur:Lerp(tgt, 1 - math.exp(-CONFIG.DragSmoothing * dt))
+end
+launcher.Position = UDim2.fromOffset(cur.X, cur.Y)
+placeToggle(cur)
+end
+end)
+local bombBtn = Instance.new("TextButton")
+bombBtn.Name = "BombButton"
+bombBtn.Size = UDim2.fromOffset(BOMB_W, LAUNCH_SIZE)
+bombBtn.AutoButtonColor = false
+bombBtn.BackgroundColor3 = BG
+bombBtn.BackgroundTransparency = 0.15
+bombBtn.BorderSizePixel = 0
+bombBtn.Font = Enum.Font.GothamBold
+bombBtn.TextSize = 12
+bombBtn.TextColor3 = Color3.new(1, 1, 1)
+bombBtn.Text = "Bomb"
+bombBtn.Visible = false
+bombBtn.Parent = gui
+ui.bombBtn = bombBtn
+placeToggle(cur)
+Instance.new("UICorner", bombBtn).CornerRadius = CORNER
+local fadeBomb = makeFader(bombBtn, true)
+stroke(bombBtn, 0.8)
+bind(bombBtn.MouseButton1Click, function()
+if ui.onBomb then ui.onBomb() end
+end)
+local bombGen = 0
+ui.setBombButton = function(show)
+bombGen += 1
+local gen = bombGen
+if show then
+bombBtn.Visible = true
+fadeBomb(true, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out))
+else
+fadeBomb(false, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In))
+task.delay(0.25, function()
+if gen == bombGen then bombBtn.Visible = false end
+end)
+end
+end
+ui.resetWindow = function()
+win.Position = UDim2.new(1, -3, 0, 388)
+saved.pos.window = nil
+end
+ui.resetLauncher = function()
+local v = (Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize) or Vector2.new(800, 600)
+local p = clampLauncher(Vector2.new(v.X - LAUNCH_SIZE - 11, 319))
+tgt, cur = p, p
+launcher.Position = UDim2.fromOffset(p.X, p.Y)
+placeToggle(p)
+saved.launcher = nil
+end
+ui.win, ui.launcher = win, launcher
+ui.addTab, ui.addToggle, ui.addNote, ui.selectTab = addTab, addToggle, addNote, selectTab
+end
+local uiOk, uiErr = pcall(buildUI)
+if not uiOk then warn("[Albanians] UI build failed:", uiErr) return end
+local TOAST_GAP, TOAST_TOP = 8, 20
+local stacks = { top = {}, bottom = {} }
+local slideInfo = TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+local function toastTarget(corner, idx)
+local off = (idx - 1) * (NOTIF_SIZE.Y + TOAST_GAP)
+if corner == "top" then
+return UDim2.new(1, -CONFIG.NotifMargin, 0, TOAST_TOP + off)
+end
+return UDim2.new(1, -CONFIG.NotifMargin, 1, -CONFIG.NotifMargin - off)
+end
+local function layoutStack(corner)
+for i, t in ipairs(stacks[corner]) do
+tween(t.frame, { Position = toastTarget(corner, i) }, slideInfo)
+end
+end
+local function dismiss(t)
+if t.dead then return end
+t.dead = true
+local list = stacks[t.corner]
+local idx = table.find(list, t)
+if idx then table.remove(list, idx) end
+layoutStack(t.corner)
+t.fade(false, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In))
+task.delay(0.35, function() t.frame:Destroy() end)
+end
+local function makeToast(head, text, k, corner)
+local nf = Instance.new("Frame")
+nf.Name = "Notif"
+nf.AnchorPoint = corner == "top" and Vector2.new(1, 0) or Vector2.new(1, 1)
+nf.Size = UDim2.fromOffset(NOTIF_SIZE.X, NOTIF_SIZE.Y)
+nf.Position = toastTarget(corner, 1) + UDim2.fromOffset(-40, 0)
+nf.BackgroundColor3 = BG
+nf.BorderSizePixel = 0
+nf.Parent = gui
+Instance.new("UICorner", nf).CornerRadius = UDim.new(0, 10)
+local fade = makeFader(nf, true)
+stroke(nf)
+local icon = Instance.new("Frame")
+icon.Position = UDim2.fromOffset(16, 14)
+icon.Size = UDim2.fromOffset(24, 24)
+icon.BackgroundColor3 = k.color
+icon.BackgroundTransparency = 0.8
+icon.BorderSizePixel = 0
+icon.Parent = nf
+Instance.new("UICorner", icon).CornerRadius = UDim.new(1, 0)
+local iconText = Instance.new("TextLabel")
+iconText.BackgroundTransparency = 1
+iconText.Size = UDim2.fromScale(1, 1)
+iconText.Font = Enum.Font.GothamBold
+iconText.TextSize = 14
+iconText.TextColor3 = k.color
+iconText.Text = k.icon
+iconText.Parent = icon
+local nHead = Instance.new("TextLabel")
+nHead.BackgroundTransparency = 1
+nHead.Position = UDim2.fromOffset(50, 9)
+nHead.Size = UDim2.fromOffset(NOTIF_SIZE.X - 62, 14)
+nHead.Font = Enum.Font.GothamBold
+nHead.TextSize = 11
+nHead.TextColor3 = k.color
+nHead.TextXAlignment = Enum.TextXAlignment.Left
+nHead.Text = head
+nHead.Parent = nf
+local nText = Instance.new("TextLabel")
+nText.BackgroundTransparency = 1
+nText.Position = UDim2.fromOffset(50, 24)
+nText.Size = UDim2.fromOffset(NOTIF_SIZE.X - 62, 16)
+nText.Font = Enum.Font.Gotham
+nText.TextSize = 13
+nText.TextColor3 = Color3.new(1, 1, 1)
+nText.TextXAlignment = Enum.TextXAlignment.Left
+nText.TextTruncate = Enum.TextTruncate.AtEnd
+nText.Text = text
+nText.Parent = nf
+local rail = Instance.new("Frame")
+rail.Position = UDim2.new(0, 12, 1, -9)
+rail.Size = UDim2.new(1, -24, 0, 3)
+rail.BackgroundColor3 = k.color
+rail.BackgroundTransparency = 0.85
+rail.BorderSizePixel = 0
+rail.Parent = nf
+Instance.new("UICorner", rail).CornerRadius = UDim.new(1, 0)
+local bar = Instance.new("Frame")
+bar.Size = UDim2.fromScale(1, 1)
+bar.BackgroundColor3 = k.color
+bar.BorderSizePixel = 0
+bar.Parent = rail
+Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+return { frame = nf, bar = bar, corner = corner, dead = false, fade = fade }
+end
+local function notify(head, text, kind, corner)
+if not gui then return end
+local k = KINDS[kind or "info"] or KINDS.info
+corner = corner or (kind == "error" and "bottom" or "top")
+local list = stacks[corner]
+while #list >= CONFIG.MaxToasts do dismiss(list[#list]) end
+local t = makeToast(head, text, k, corner)
+table.insert(list, 1, t)
+layoutStack(corner)
+t.fade(true, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out))
+task.spawn(function()
+task.wait(0.3)
+local ticks = math.max(1, math.floor(CONFIG.NotifTime + 0.5))
+local move = math.min(CONFIG.TickMove, 0.9)
+for i = 1, ticks do
+if t.dead or not alive then return end
+tween(t.bar, { Size = UDim2.fromScale(1 - i / ticks, 1) },
+TweenInfo.new(move, Enum.EasingStyle.Quint, Enum.EasingDirection.Out))
+task.wait(1)
+end
+if alive then dismiss(t) end
+end)
+end
+local function getPrestigeButton()
+local pg = lp:FindFirstChildOfClass("PlayerGui")
+local sg = pg and pg:FindFirstChild("ScreenGui")
+local sf = sg and sg:FindFirstChild("SpecialFrame")
+local pf = sf and sf:FindFirstChild("PrestigeFrame")
+local b = pf and pf:FindFirstChild("Prestige")
+if b and b:IsA("GuiButton") then return b end
+end
+local function clickButton(b)
+if firesignal then
+local ok = pcall(function()
+firesignal(b.MouseButton1Click)
+firesignal(b.Activated)
+end)
+if ok then return end
+end
+if getconnections then
+local ok = pcall(function()
+for _, c in ipairs(getconnections(b.MouseButton1Click)) do c:Fire() end
+for _, c in ipairs(getconnections(b.Activated)) do c:Fire() end
+end)
+if ok then return end
+end
+if okVIM then
+local p, s = b.AbsolutePosition, b.AbsoluteSize
+local x, y = p.X + s.X / 2, p.Y + s.Y / 2 + 36
+VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
+task.wait(0.05)
+VIM:SendMouseButtonEvent(x, y, 0, false, game, 0)
+end
+end
+task.spawn(function()
+while alive do
+if state.prestige then
+local b = getPrestigeButton()
+if b then pcall(clickButton, b) end
+task.wait(CONFIG.PrestigeInterval)
+else
+task.wait(0.3)
+end
+end
+end)
+local keyState = {}
+local lastReset = 0
+local blacklist = {}
+local function setKey(code, down)
+if not okVIM then return end
+if (keyState[code] or false) == down then return end
+keyState[code] = down or nil
+VIM:SendKeyEvent(down, code, false, game)
+end
+releaseAll = function()
+for _, code in ipairs({ Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D, Enum.KeyCode.Space }) do
+setKey(code, false)
+end
+end
+local function pressDirection(dir)
+local cam = Workspace.CurrentCamera
+if not cam then return end
+local look  = Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z)
+local right = Vector3.new(cam.CFrame.RightVector.X, 0, cam.CFrame.RightVector.Z)
+if look.Magnitude < 0.01 then return end
+look, right = look.Unit, right.Unit
+local fwd, side = dir:Dot(look), dir:Dot(right)
+setKey(Enum.KeyCode.W, fwd  >  CONFIG.KeyDeadzone)
+setKey(Enum.KeyCode.S, fwd  < -CONFIG.KeyDeadzone)
+setKey(Enum.KeyCode.D, side >  CONFIG.KeyDeadzone)
+setKey(Enum.KeyCode.A, side < -CONFIG.KeyDeadzone)
+end
+local function tapJump()
+task.spawn(function()
+setKey(Enum.KeyCode.Space, true)
+task.wait(0.12)
+setKey(Enum.KeyCode.Space, false)
+end)
+end
+local function getPart(inst)
+if inst:IsA("BasePart") then return inst end
+if inst:IsA("Model") then return inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true) end
+end
+local function getChar()
+local c = lp.Character
+local hrp = c and c:FindFirstChild("HumanoidRootPart")
+local hum = c and c:FindFirstChildOfClass("Humanoid")
+if hrp and hum and hum.Health > 0 then return c, hrp, hum end
+end
+local function resetCharacter()
+ui.walkResetting = true
+releaseAll()
+lastReset = os.clock()
+local _, _, hum = getChar()
+if hum then pcall(function() hum.Health = 0 end) end
+local started = os.clock()
+repeat
+task.wait(0.2)
+until not alive or not state.walk or getChar() or os.clock() - started > 15
+task.wait(0.5)
+lastReset = os.clock()
+ui.walkResetting = false
+end
+local function findTargets()
+local root = Workspace:FindFirstChild("OtherStuff") or Workspace
+local list, now = {}, os.clock()
+for _, d in ipairs(root:GetDescendants()) do
+if (d.Name == "HyperStar" or d.Name == "Star") and (d:IsA("BasePart") or d:IsA("Model")) then
+local part = getPart(d)
+local bl = blacklist[d]
+if part and part.Parent and not (bl and bl > now) then
+list[#list + 1] = { inst = d, part = part }
+end
+end
+end
+return list
+end
+local function pickTarget(hrp, hum)
+local speed = math.max(hum.WalkSpeed, 8)
+local allowReset = os.clock() - lastReset > CONFIG.ResetCooldown
+local best, bestCost, bestReset
+for _, t in ipairs(findTargets()) do
+local walkCost  = (t.part.Position - hrp.Position).Magnitude / speed
+local resetCost = CONFIG.ResetCost + (t.part.Position - CONFIG.SpawnPos).Magnitude / speed
+local cost, viaReset = walkCost, false
+if allowReset and resetCost < walkCost then cost, viaReset = resetCost, true end
+if not bestCost or cost < bestCost then best, bestCost, bestReset = t, cost, viaReset end
+end
+return best, bestReset
+end
+local function groundGoal(pos, char)
+local params = RaycastParams.new()
+params.FilterType = Enum.RaycastFilterType.Exclude
+params.FilterDescendantsInstances = { char }
+local hit = Workspace:Raycast(pos + Vector3.new(0, 2, 0), Vector3.new(0, -300, 0), params)
+return hit and (hit.Position + Vector3.new(0, 3, 0)) or pos
+end
+local function computeFullPath(hrp, char, target)
+local path = PathfindingService:CreatePath(AGENT)
+local goal = groundGoal(target.part.Position, char)
+local ok = pcall(function() path:ComputeAsync(hrp.Position, goal) end)
+if ok and path.Status == Enum.PathStatus.Success then
+local wps = path:GetWaypoints()
+if #wps >= 1 then return wps end
+end
+return nil
+end
+local function followPath(waypoints, target)
+for i = 2, #waypoints do
+local wp = waypoints[i]
+local lastPos, lastMove = nil, os.clock()
+local jumped = false
+while true do
+if not alive or not state.walk or ui.bossBusy or ui.sunBusy or ui.multiBusy then releaseAll() return "abort" end
+local _, hrp, hum = getChar()
+if not hrp then releaseAll() return "abort" end
+if not target.inst.Parent or not target.part.Parent then releaseAll() return "done" end
+local pos = hrp.Position
+if (target.part.Position - pos).Magnitude <= CONFIG.ArriveDist then releaseAll() return "done" end
+local to = wp.Position - pos
+local flat = Vector3.new(to.X, 0, to.Z)
+if flat.Magnitude <= CONFIG.WaypointDist then break end
+if wp.Action == Enum.PathWaypointAction.Jump and not jumped then
+local feetY = pos.Y - (hum.HipHeight + hrp.Size.Y / 2)
+if wp.Position.Y - feetY > CONFIG.JumpHeight then
+jumped = true
+tapJump()
+end
+end
+pressDirection(flat.Unit)
+if not lastPos or (pos - lastPos).Magnitude > 1 then
+lastPos, lastMove = pos, os.clock()
+else
+local idle = os.clock() - lastMove
+if idle > CONFIG.JumpStuck and not jumped then
+jumped = true
+tapJump()
+end
+if idle > CONFIG.StuckTime then
+releaseAll()
+return "stuck"
+end
+end
+RunService.Heartbeat:Wait()
+end
+end
+releaseAll()
+return "done"
+end
+task.spawn(function()
+while alive do
+if not state.walk or ui.bossBusy or ui.sunBusy or ui.multiBusy then -- boss killer / sun / multi collector has the controls
+task.wait(0.2)
+else
+local char, hrp, hum = getChar()
+if not hrp then
+task.wait(0.5)
+else
+local atSpawn = (hrp.Position - CONFIG.SpawnPos).Magnitude <= CONFIG.SpawnNear
+local canReset = os.clock() - lastReset > CONFIG.ResetCooldown
+local target, viaReset = pickTarget(hrp, hum)
+if not target then
+if not atSpawn and canReset then resetCharacter() else task.wait(0.4) end
+elseif viaReset then
+resetCharacter()
+else
+local wps = computeFullPath(hrp, char, target)
+if not wps then
+if not atSpawn and canReset then
+resetCharacter()
+else
+blacklist[target.inst] = os.clock() + CONFIG.BlacklistTime
+task.wait(0.1)
+end
+else
+local result = followPath(wps, target)
+if result == "stuck" then blacklist[target.inst] = os.clock() + 2 end
+task.wait(0.05)
+end
+end
+end
+end
+end
+end)
+bind(lp.CharacterAdded, function() releaseAll() end)
+local function setFeverStatus(text)
+print("[Albanians] fever:", text)
+if ui.feverSub then ui.feverSub.Text = text end
+end
+local function getButton()
+local pg = lp:FindFirstChildOfClass("PlayerGui")
+if not pg then return nil, "PlayerGui missing" end
+local node = pg
+for _, name in ipairs(CONFIG.Path) do
+node = node and node:FindFirstChild(name)
+end
+if node and node:IsA("GuiButton") then return node end
+for _, d in ipairs(pg:GetDescendants()) do
+if d.Name == "Buy" and d:IsA("GuiButton") and d.Parent and d.Parent.Name == "NotesFromFever" then
+return d
+end
+end
+return nil, "NotesFromFever.Buy not found"
+end
+local function buttonText(btn)
+return btn:IsA("TextButton") and btn.Text or ""
+end
+local function isBlocked(btn)
+return buttonText(btn):lower():find(CONFIG.BlockedText, 1, true) ~= nil
+end
+local SUFFIX = { [""] = 1, k = 1e3, m = 1e6, b = 1e9, t = 1e12, qd = 1e15 }
+local function parseCoins(text)
+local num, suf = tostring(text):match("([%d%.,]+)%s*(%a*)%s*coins")
+if not num then return nil end
+local mult = SUFFIX[suf:lower()]
+local n = tonumber((num:gsub(",", "")))
+if not mult or not n then return nil end
+return n * mult
+end
+local function readCoins()
+local pg = lp:FindFirstChildOfClass("PlayerGui")
+if not pg then return nil end
+local node = pg
+for _, name in ipairs(CONFIG.CoinsPath) do
+node = node and node:FindFirstChild(name)
+end
+if not (node and node:IsA("TextLabel")) then
+node = nil
+for _, d in ipairs(pg:GetDescendants()) do
+if d.Name == "CurrentCoins" and d:IsA("TextLabel") then node = d break end
+end
+end
+return node and parseCoins(node.Text) or nil
+end
+local feverNode
+local function getFeverLabel()
+if feverNode and feverNode.Parent then return feverNode end
+local node = Workspace
+for _, name in ipairs(CONFIG.FeverPath) do
+node = node and node:FindFirstChild(name)
+end
+if not (node and node:IsA("TextLabel")) then
+node = nil
+for _, d in ipairs(Workspace:GetDescendants()) do
+if d.Name == "Fever" and d:IsA("TextLabel") and d.Parent and d.Parent:IsA("BillboardGui") then
+node = d
+break
+end
+end
+end
+feverNode = node
+return node
+end
+local function isFeverOn()
+local label = getFeverLabel()
+if not label then return nil end
+local text = label.Text:lower()
+if text:match("^%s*$") then return nil end
+return text:match("^%s*" .. CONFIG.FeverOffFormat) == nil
+end
+local function noCoinsMessage()
+return ("No coins left for the %d per buy"):format(CONFIG.CostPerBuy)
+end
+local function press(btn)
+local fired = false
+if firesignal then
+for _, name in ipairs({ "MouseButton1Click", "Activated" }) do
+if pcall(function() firesignal(btn[name]) end) then fired = true end
+end
+end
+if not fired and getconnections then
+for _, name in ipairs({ "MouseButton1Click", "Activated" }) do
+for _, conn in ipairs(getconnections(btn[name])) do
+if pcall(function() conn:Fire() end) then fired = true end
+end
+end
+end
+return fired
+end
+local busy = false
+local function runBurst()
+if busy then return end
+busy = true
+setFeverStatus("Waiting...")
+task.wait(CONFIG.PreDelay)
+local coins = readCoins()
+if coins == nil then
+print("[Albanians] coins label unreadable, skipping coin check")
+elseif coins < CONFIG.CostPerBuy then
+setFeverStatus("No coins")
+notify("Auto Buy Fever", noCoinsMessage(), "error")
+busy = false
+return
+end
+local btn, err
+local deadline = os.clock() + CONFIG.ReadyTimeout
+repeat
+btn, err = getButton()
+if btn and not isBlocked(btn) and isFeverOn() ~= true then break end
+task.wait(0.2)
+until os.clock() > deadline
+if not btn then setFeverStatus(err) busy = false return end
+if isFeverOn() == true then
+setFeverStatus("Fever is on")
+local label = getFeverLabel()
+print("[Albanians] fever label text:", label and label.Text or "?")
+busy = false
+return
+end
+if isBlocked(btn) then
+setFeverStatus("Still blocked")
+print("[Albanians] button text:", buttonText(btn))
+busy = false
+return
+end
+local sent, outOfCoins = 0, false
+for _ = 1, CONFIG.Clicks do
+if not alive or not state.fever then break end
+coins = readCoins()
+if coins ~= nil and coins < CONFIG.CostPerBuy then
+outOfCoins = true
+break
+end
+btn = getButton()
+if btn and not isBlocked(btn) and press(btn) then sent += 1 end
+task.wait(CONFIG.ClickDelay)
+end
+print("[Albanians] last button text:", btn and buttonText(btn) or "?")
+if outOfCoins then
+setFeverStatus(("No coins (sent %d/%d)"):format(sent, CONFIG.Clicks))
+notify("Auto Buy Fever", noCoinsMessage(), "error")
+else
+setFeverStatus(("Sent %d/%d"):format(sent, CONFIG.Clicks))
+end
+busy = false
+end
+local function onLine(text)
+if state.fever and type(text) == "string" and text:lower():find(CONFIG.TriggerText, 1, true) then
+task.spawn(runBurst)
+end
+end
+pcall(function()
+bind(TextChatService.MessageReceived, function(msg) onLine(msg.Text) end)
+end)
+pcall(function()
+local chatRoot = CoreGui:FindFirstChild("ExperienceChat")
+if chatRoot then
+bind(chatRoot.DescendantAdded, function(d)
+if d:IsA("TextLabel") or d:IsA("TextBox") then
+task.defer(function() onLine(d.Text) end)
+end
+end)
+end
+end)
+local function findTool(exactName, word)
+local char = lp.Character
+local pack = lp:FindFirstChildOfClass("Backpack")
+local fallback
+for _, holder in ipairs({ char, pack }) do
+if holder then
+for _, t in ipairs(holder:GetChildren()) do
+if t:IsA("Tool") then
+if t.Name == exactName then return t end
+if not fallback and t.Name:lower():find(word, 1, true) then fallback = t end
+end
+end
+end
+end
+return fallback
+end
+task.spawn(function()
+while alive do
+if state.swing then
+local char = lp.Character
+local sword = char and char:FindFirstChild(CONFIG.SwordName)
+if not (sword and sword:IsA("Tool")) and char then
+for _, t in ipairs(char:GetChildren()) do
+if t:IsA("Tool") and t.Name:lower():find("sword", 1, true) then sword = t break end
+end
+end
+if sword and sword:IsA("Tool") and sword.Parent == char then
+pcall(function() sword:Activate() end)
+end
+if CONFIG.SwingInterval > 0 then
+task.wait(CONFIG.SwingInterval)
+else
+RunService.Heartbeat:Wait()
+end
+else
+task.wait(0.1)
+end
+end
+end)
+local bombBusy = false
+ui.onBomb = function()
+if bombBusy then return end
+local char, _, hum = getChar()
+if not hum then return end
+local bomb = findTool(CONFIG.BombName, "bomb")
+if not bomb then
+notify("Instant Bomb", "No bomb found in your backpack", "error")
+return
+end
+bombBusy = true
+task.spawn(function()
+local wasEquipped = bomb.Parent == char
+local prev
+for _, t in ipairs(char:GetChildren()) do
+if t:IsA("Tool") and t ~= bomb then prev = t break end
+end
+if not wasEquipped then pcall(function() hum:EquipTool(bomb) end) end
+pcall(function() bomb:Activate() end)
+if not wasEquipped then
+RunService.Heartbeat:Wait()
+if prev and prev.Parent then
+pcall(function() hum:EquipTool(prev) end)
+else
+pcall(function() hum:UnequipTools() end)
+end
+end
+bombBusy = false
+end)
+end
+local BAG = { Mystery = "MysteryBag", Note = "NoteBag", Hold = 0.5, Switch = 0.6, Delay = 0.1 }
+local bagsRow
+task.spawn(function()
+local lastSwitch, noneSince = os.clock(), nil
+local function bagWait(d)
+if d > 0 then task.wait(d) else RunService.Heartbeat:Wait() end
+end
+while alive do
+if not state.bags or ui.bossBusy then -- paused while the boss killer holds the sword
+noneSince = nil
+task.wait(0.2)
+else
+local char, _, hum = getChar()
+if not hum then
+task.wait(0.5)
+else
+local mystery = findTool(BAG.Mystery, "mysterybag")
+local note = findTool(BAG.Note, "notebag")
+local function equip(t)
+if t.Parent ~= char then
+pcall(function() hum:EquipTool(t) end)
+RunService.Heartbeat:Wait()
+end
+end
+if not mystery and not note then
+-- no bags right now (e.g. respawning): stay on and keep checking
+task.wait(0.3)
+else
+noneSince = nil
+if mystery and note then
+if os.clock() - lastSwitch >= BAG.Switch then
+local endAt = os.clock() + BAG.Hold
+equip(note)
+repeat
+pcall(function() note:Activate() end)
+bagWait(BAG.Delay)
+until not alive or not state.bags or ui.bossBusy or os.clock() >= endAt
+equip(mystery)
+lastSwitch = os.clock()
+end
+pcall(function() mystery:Activate() end)
+else
+local t = mystery or note
+equip(t)
+pcall(function() t:Activate() end)
+end
+bagWait(BAG.Delay)
+end
+end
+end
+end
+end)
+local speedValue = math.clamp(tonumber(saved.speed) or CONFIG.SpeedDefault, 1, CONFIG.SpeedMax)
+bind(RunService.Heartbeat, function()
+if not state.speed then return end
+local _, hrp, hum = getChar()
+if not hrp or not hum or hrp.Anchored then return end
+local st = hum:GetState()
+local airborne = hum.FloorMaterial == Enum.Material.Air
+or st == Enum.HumanoidStateType.Jumping
+or st == Enum.HumanoidStateType.Freefall
+if airborne then
+local v = hrp.AssemblyLinearVelocity
+local flat = Vector3.new(v.X, 0, v.Z)
+if flat.Magnitude > hum.WalkSpeed + 1 then
+flat = flat.Unit * hum.WalkSpeed
+hrp.AssemblyLinearVelocity = Vector3.new(flat.X, v.Y, flat.Z)
+end
+return
+end
+local dir = hum.MoveDirection
+if dir.Magnitude < 0.01 then return end
+dir = Vector3.new(dir.X, 0, dir.Z).Unit
+local v = hrp.AssemblyLinearVelocity
+hrp.AssemblyLinearVelocity = Vector3.new(dir.X * speedValue, v.Y, dir.Z * speedValue)
+end)
+local TeleportService = game:GetService("TeleportService")
+local WHITE = Color3.new(1, 1, 1)
+local function panelButton(parent, text, pos, size)
+local b = Instance.new("TextButton")
+b.AutoButtonColor = false
+b.BackgroundColor3 = ROW_BG
+b.BackgroundTransparency = 0.35
+b.BorderSizePixel = 0
+b.Font = Enum.Font.GothamBold
+b.TextSize = 12
+b.TextColor3 = WHITE
+b.Text = text
+b.Position = pos
+b.Size = size
+b.Parent = parent
+Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+return b
+end
+local function makePanel(name, title, size, anchor, pos)
+local f = Instance.new("Frame")
+f.Name = name
+f.AnchorPoint = anchor
+f.Position = loadPos("panel_" .. name, pos)
+f.Size = UDim2.fromOffset(size.X, size.Y)
+f.BackgroundColor3 = BG
+f.BackgroundTransparency = 0.25
+f.BorderSizePixel = 0
+f.Active = true
+f.Visible = false
+f.Parent = gui
+Instance.new("UICorner", f).CornerRadius = UDim.new(0, 6)
+local sc = addScale(f)
+local fade = makeFader(f, true)
+stroke(f)
+local body = Instance.new("Frame")
+body.Name = "Body"
+body.BackgroundTransparency = 1
+body.Size = UDim2.fromScale(1, 1)
+body.Parent = f
+local bar = Instance.new("Frame")
+bar.BackgroundTransparency = 1
+bar.Size = UDim2.new(1, 0, 0, 34)
+bar.Active = true
+bar.Parent = f
+makeDrag(bar, f, sc, "panel_" .. name)
+local t = Instance.new("TextLabel")
+t.BackgroundTransparency = 1
+t.Position = UDim2.fromOffset(12, 8)
+t.Size = UDim2.new(1, -74, 0, 18)
+t.Font = Enum.Font.GothamBold
+t.TextSize = 13
+t.TextColor3 = WHITE
+t.TextXAlignment = Enum.TextXAlignment.Left
+t.TextTruncate = Enum.TextTruncate.AtEnd
+t.Text = title
+t.Parent = bar
+local div = Instance.new("Frame")
+div.BackgroundColor3 = WHITE
+div.BackgroundTransparency = 0.88
+div.BorderSizePixel = 0
+div.Position = UDim2.fromOffset(0, 33)
+div.Size = UDim2.new(1, 0, 0, 2)
+div.Parent = f
+local minBtn = panelButton(f, "-", UDim2.new(1, -52, 0, 6), UDim2.fromOffset(22, 22))
+local closeBtn = panelButton(f, "X", UDim2.new(1, -26, 0, 6), UDim2.fromOffset(22, 22))
+local panel, gen, minimized = { open = false }, 0, saved.panels[name] == true
+panel.frame, panel.defaultPos = f, pos
+if minimized then
+body.Visible = false
+f.Size = UDim2.fromOffset(size.X, 36)
+end
+function panel.show(v)
+panel.open = v
+gen += 1
+local g = gen
+if v then
+f.Visible = true
+fade(true, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out))
+else
+fade(false, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In))
+task.delay(0.25, function()
+if g == gen then f.Visible = false end
+end)
+end
+end
+bind(minBtn.MouseButton1Click, function()
+minimized = not minimized
+body.Visible = not minimized
+f.Size = UDim2.fromOffset(size.X, minimized and 36 or size.Y)
+saved.panels[name] = minimized
+save()
+end)
+bind(closeBtn.MouseButton1Click, function()
+panel.show(false)
+if panel.onHide then panel.onHide() end
+end)
+return panel, body
+end
+local function paintOn(b, on)
+tween(b, { BackgroundColor3 = on and WHITE or ROW_BG, TextColor3 = on and BG or WHITE })
+end
+local function panelList(parent, pos, size)
+local l = Instance.new("ScrollingFrame")
+l.BackgroundTransparency = 1
+l.BorderSizePixel = 0
+l.Position = pos
+l.Size = size
+l.CanvasSize = UDim2.new()
+l.AutomaticCanvasSize = Enum.AutomaticSize.Y
+l.ScrollBarThickness = 3
+l.ScrollBarImageColor3 = GREY
+l.Parent = parent
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 5)
+layout.SortOrder = Enum.SortOrder.Name
+layout.Parent = l
+return l
+end
+local function panelText(parent, text, size, pos, sz, color, bold, strokeOn)
+local l = Instance.new("TextLabel")
+l.BackgroundTransparency = 1
+l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+l.TextSize = size
+l.TextColor3 = color or WHITE
+l.TextXAlignment = Enum.TextXAlignment.Left
+l.TextTruncate = Enum.TextTruncate.AtEnd
+l.Text = text
+l.Position = pos
+l.Size = sz
+if strokeOn then
+l.TextStrokeColor3 = WHITE
+l.TextStrokeTransparency = 0.5
+end
+l.Parent = parent
+return l
+end
+local fc = { active = false, cf = CFrame.new(), rx = 0, ry = 0, render = nil, speed = 2.5, viewing = nil, genKey = nil }
+local refreshActionUI = function() end
+local controls
+pcall(function()
+local ps = lp:FindFirstChild("PlayerScripts")
+local pm = ps and ps:FindFirstChild("PlayerModule")
+if pm then controls = require(pm):GetControls() end
+end)
+local function moveVector()
+if controls then
+local ok, v = pcall(function() return controls:GetMoveVector() end)
+if ok and v then return v end
+end
+local function k(code) return UserInputService:IsKeyDown(code) and 1 or 0 end
+return Vector3.new(k(Enum.KeyCode.D) - k(Enum.KeyCode.A), 0, k(Enum.KeyCode.S) - k(Enum.KeyCode.W))
+end
+local function setCam(cf)
+fc.cf = cf
+local cam = Workspace.CurrentCamera
+if cam then cam.CFrame = cf end
+end
+local function aimFreecam(cf)
+local lv = cf.LookVector
+fc.rx = math.atan2(-lv.X, -lv.Z)
+fc.ry = math.asin(math.clamp(lv.Y, -1, 1))
+setCam(CFrame.new(cf.Position) * CFrame.Angles(0, fc.rx, 0) * CFrame.Angles(fc.ry, 0, 0))
+end
+local function disableFreecam()
+fc.active, fc.viewing, fc.genKey = false, nil, nil
+if fc.render then fc.render:Disconnect() fc.render = nil end
+local cam = Workspace.CurrentCamera
+if cam then cam.CameraType = Enum.CameraType.Custom end
+local _, hrp = getChar()
+if hrp then hrp.Anchored = false end
+refreshActionUI()
+end
+local function enableFreecam()
+local cam = Workspace.CurrentCamera
+if not cam or fc.active then return end
+fc.active = true
+fc.cf = cam.CFrame
+local lv = fc.cf.LookVector
+fc.rx = math.atan2(-lv.X, -lv.Z)
+fc.ry = math.asin(math.clamp(lv.Y, -1, 1))
+cam.CameraType = Enum.CameraType.Scriptable
+local _, hrp = getChar()
+if hrp then hrp.Anchored = true end
+fc.render = RunService.RenderStepped:Connect(function()
+local mv = moveVector()
+local dir = Vector3.zero
+if mv.Magnitude > 0 then
+dir = ((fc.cf.LookVector * -mv.Z) + (fc.cf.RightVector * mv.X)).Unit * fc.speed
+end
+setCam(fc.cf + dir)
+end)
+conns[#conns + 1] = fc.render
+refreshActionUI()
+end
+bind(UserInputService.InputChanged, function(input, gp)
+if not fc.active or gp then return end
+local t = input.UserInputType
+if t == Enum.UserInputType.Touch or t == Enum.UserInputType.MouseMovement then
+local sens = (t == Enum.UserInputType.Touch and 0.6 or 0.2) / 100
+fc.rx -= input.Delta.X * sens
+fc.ry = math.clamp(fc.ry - input.Delta.Y * sens, -math.rad(82), math.rad(82))
+setCam(CFrame.new(fc.cf.Position) * CFrame.Angles(0, fc.rx, 0) * CFrame.Angles(fc.ry, 0, 0))
+end
+end)
+bind(lp.CharacterAdded, function() if fc.active then disableFreecam() end end)
+local espGui = Instance.new("ScreenGui")
+espGui.Name = "AlbaniansESP"
+espGui.ResetOnSpawn = false
+espGui.DisplayOrder = 1
+espGui.IgnoreGuiInset = true
+espGui.Parent = gui.Parent or CoreGui
+local tracedGens    = setmetatable({}, { __mode = "k" })
+local tracedPlayers = setmetatable({}, { __mode = "k" })
+local lastPlayerPos = setmetatable({}, { __mode = "k" })
+local latestClusters = {}
+local tracerPool = {}
+local function getLine(i)
+if tracerPool[i] then return tracerPool[i] end
+local l = Instance.new("Frame")
+l.AnchorPoint = Vector2.new(0.5, 0.5)
+l.BorderSizePixel = 0
+l.Visible = false
+l.Parent = espGui
+tracerPool[i] = l
+return l
+end
+local STACK_RADIUS = 20
+local TIERS = { "Basic", "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythical", "Ethereal", "Ultimate",
+"Hyper", "Supreme", "Divine", "Godly", "Quantum", "Plasma", "Radiant", "Surge", "Chroma", "Blossom", "Absolute", "Astral" }
+local TIER_RANK = {}
+for i, t in ipairs(TIERS) do TIER_RANK[t:lower()] = i end
+local NEW_TIERS = { "Yes", "Nah", "Nuclear", "Brainrot", "Dominus", "Cosmic", "Cyber", "Void", "Celebration",
+"Moyai", "Generational", "Oblivion", "Glory" }
+for i, t in ipairs(NEW_TIERS) do TIER_RANK[t:lower()] = #TIERS + i end
+local TIER_COLORS = {
+yes          = Color3.fromRGB(20, 230, 20),
+nah          = Color3.fromRGB(235, 20, 20),
+nuclear      = Color3.fromRGB(250, 240, 0),
+brainrot     = Color3.fromRGB(245, 225, 190),
+dominus      = Color3.fromRGB(255, 255, 255),
+cosmic       = Color3.fromRGB(165, 105, 245),
+cyber        = Color3.fromRGB(30, 115, 30),
+void         = Color3.fromRGB(0, 0, 0),
+celebration  = Color3.fromRGB(205, 165, 250),
+moyai        = Color3.fromRGB(140, 80, 90),
+generational = Color3.fromRGB(160, 135, 60),
+oblivion     = Color3.fromRGB(100, 80, 20),
+glory        = Color3.fromRGB(255, 215, 40),
+}
+ui.run(function()
+-- Generator order, least to best. Names only, no stats. Used to sort the Primary Gens panel and the Auto Farm list.
+local names = {
+"Common",
+"Uncommon",
+"Rare",
+"Epic",
+"Legendary",
+"Mythical",
+"Ethereal",
+"Ultimate",
+"Divine",
+"Godly",
+"Unreal",
+"Impossible",
+"Eclipse",
+"Eternal",
+"Solar",
+"Transcendent",
+"Opulent",
+"Unlimited",
+"Limitless",
+"INFINITY",
+"Apex",
+"Unknown",
+"Omnipotent",
+"Universal",
+"Celestial",
+"Heavenly",
+"Forbidden",
+"Lunar",
+"Zenith",
+"Quantum",
+"Dimensional",
+"nil",
+"Pi",
+"Radiant",
+"Otherworldly",
+"Speezy",
+"Winner",
+"Yes",
+"Nah",
+"Nuclear",
+"Brainrot",
+"Dominus",
+"Cosmic",
+"Cyber",
+"Void",
+"Moyai",
+"Generational"
+}
+local R = {}
+for i, n in ipairs(names) do R[n:lower()] = i end
+ui.genRank = R
+end)
+local function getGeneratorTier(inst)
+local info = inst:FindFirstChild("Info")
+local gt = info and info:FindFirstChild("GeneratorType")
+if gt and gt:IsA("StringValue") and gt.Value ~= "" then
+local v = gt.Value:gsub("%s*[Gg]enerator%s*", "")
+v = v:match("^%s*(.-)%s*$")
+if v ~= "" then return v end
+end
+local raw = "Unknown"
+local tl = inst:FindFirstChildWhichIsA("TextLabel", true) or inst:FindFirstChildWhichIsA("TextButton", true)
+if tl and tl.Text ~= "" and not tl.Text:lower():find("drop") then
+raw = tl.Text:gsub("\n", " "):match("^%s*(.-)%s*$")
+end
+if raw == "Unknown" then
+for _, o in ipairs(inst:GetDescendants()) do
+if o:IsA("StringValue") and (o.Name:lower():find("tier") or o.Name:lower():find("name")) then
+raw = o.Value
+break
+end
+end
+end
+if raw == "Unknown" then raw = inst.Name end
+local cleaned = raw:gsub("%s*[Gg]enerator%s*", ""):match("^%s*(.-)%s*$")
+return cleaned ~= "" and cleaned or "Basic"
+end
+local function getTierColor(tier)
+local l = tier:lower()
+if TIER_COLORS[l] then return TIER_COLORS[l] end
+if l:find("basic") then return Color3.fromRGB(255, 255, 255)
+elseif l:find("uncommon") or l:find("common") then return Color3.fromRGB(0, 255, 150)
+elseif l:find("rare") or l:find("epic") then return Color3.fromRGB(0, 180, 255)
+elseif l:find("legendary") or l:find("mythical") then return Color3.fromRGB(255, 180, 0)
+end
+return Color3.fromRGB(255, 50, 255)
+end
+local function scanGenClusters()
+local items = Workspace:FindFirstChild("Items")
+local map = Workspace:FindFirstChild("Map")
+local oldFolder = map and map:FindFirstChild("Generators")
+local children = {}
+if items then
+for _, c in ipairs(items:GetChildren()) do
+local info = c:FindFirstChild("Info")
+if info and info:FindFirstChild("GeneratorType") then children[#children + 1] = c end
+end
+end
+if #children == 0 and oldFolder then children = oldFolder:GetChildren() end
+local byTier = {}
+for _, gen in ipairs(children) do
+if gen:IsA("Model") or gen:IsA("BasePart") then
+local part = gen:IsA("BasePart") and gen or gen.PrimaryPart or gen:FindFirstChildWhichIsA("BasePart")
+if part then
+local tier = getGeneratorTier(gen)
+byTier[tier] = byTier[tier] or {}
+table.insert(byTier[tier], { inst = gen, part = part, pos = part.Position })
+end
+end
+end
+local clusters = {}
+for tier, list in pairs(byTier) do
+local used = {}
+for i = 1, #list do
+if not used[i] then
+used[i] = true
+local members, queue, qi = { list[i] }, { i }, 1
+while qi <= #queue do
+local cur = list[queue[qi]]
+qi += 1
+for j = 1, #list do
+if not used[j] and (list[j].pos - cur.pos).Magnitude <= STACK_RADIUS then
+used[j] = true
+members[#members + 1] = list[j]
+queue[#queue + 1] = j
+end
+end
+end
+local sum = Vector3.new()
+for _, m in ipairs(members) do sum += m.pos end
+local centroid = sum / #members
+local radius, traced = 0, false
+for _, m in ipairs(members) do
+radius = math.max(radius, (m.pos - centroid).Magnitude)
+if tracedGens[m.inst] then traced = true end
+end
+if traced then
+for _, m in ipairs(members) do tracedGens[m.inst] = true end
+end
+clusters[#clusters + 1] = {
+tier = tier, count = #members, members = members, pos = centroid, radius = radius,
+rank = (ui.genRank[tier:lower()] and (100 + ui.genRank[tier:lower()])) or TIER_RANK[tier:lower()] or 0,
+}
+end
+end
+end
+table.sort(clusters, function(a, b)
+if a.rank ~= b.rank then return a.rank < b.rank end
+if a.count ~= b.count then return a.count > b.count end
+if a.pos.X ~= b.pos.X then return a.pos.X < b.pos.X end
+return a.pos.Z < b.pos.Z
+end)
+return clusters
+end
+local function clusterTraced(c)
+for _, m in ipairs(c.members) do
+if tracedGens[m.inst] then return true end
+end
+return false
+end
+local function liveCentroid(c)
+local sum, n = Vector3.new(), 0
+for _, m in ipairs(c.members) do
+if m.part and m.part.Parent then
+sum += m.part.Position
+n += 1
+end
+end
+return n > 0 and sum / n or c.pos
+end
+local function clusterKey(c)
+return c.tier .. ":" .. math.floor(c.pos.X / 8) .. ":" .. math.floor(c.pos.Z / 8)
+end
+bind(RunService.RenderStepped, function()
+local cam = Workspace.CurrentCamera
+if not cam then return end
+local vp = cam.ViewportSize
+local ox, oy = vp.X / 2, vp.Y / 2
+local used = 0
+local function line(world, color)
+local sp = cam:WorldToViewportPoint(world)
+local tx, ty = sp.X, sp.Y
+if sp.Z < 0 then tx, ty = vp.X - tx, vp.Y - ty end
+local dx, dy = tx - ox, ty - oy
+local len = math.sqrt(dx * dx + dy * dy)
+if len <= 1 then return end
+used += 1
+local l = getLine(used)
+l.Size = UDim2.fromOffset(len, 2)
+l.Position = UDim2.fromOffset((ox + tx) / 2, (oy + ty) / 2)
+l.Rotation = math.deg(math.atan2(dy, dx))
+l.BackgroundColor3 = color
+l.Visible = true
+end
+local _, myHrp = getChar()
+for _, c in ipairs(latestClusters) do
+if clusterTraced(c) then
+local cen = liveCentroid(c)
+line(Vector3.new(cen.X, myHrp and myHrp.Position.Y or cen.Y + 1.8, cen.Z), getTierColor(c.tier))
+end
+end
+for plr in pairs(tracedPlayers) do
+local ch = plr.Parent and plr.Character
+local part = ch and (ch:FindFirstChild("HumanoidRootPart") or ch:FindFirstChild("Head"))
+if part then lastPlayerPos[plr] = part.Position end
+if lastPlayerPos[plr] then line(lastPlayerPos[plr], Color3.fromRGB(255, 235, 110)) end
+end
+for i = used + 1, #tracerPool do tracerPool[i].Visible = false end
+end)
+local actionsPanel, af = makePanel("Actions", "Actions", Vector2.new(170, 182), Vector2.new(0, 0), UDim2.fromOffset(12, 50))
+local freecamBtn
+ui.run(function()
+local acts = {
+{ "Reset", function()
+local _, _, hum = getChar()
+if hum then hum.Health = 0 end
+end },
+{ "Leave", function() game:Shutdown() end },
+{ "Rejoin", function() TeleportService:Teleport(game.PlaceId, lp) end },
+{ "Freecam", function()
+if fc.active then disableFreecam() else enableFreecam() end
+end },
+}
+for i, a in ipairs(acts) do
+local b = panelButton(af, a[1], UDim2.fromOffset(10, 42 + (i - 1) * 33), UDim2.new(1, -20, 0, 27))
+bind(b.MouseButton1Click, a[2])
+if a[1] == "Freecam" then freecamBtn = b end
+end
+end)
+local playersPanel, pf = makePanel("ViewPlayers", "View Players", Vector2.new(250, 290), Vector2.new(1, 0), UDim2.new(1, -5, 0, 6))
+local selectedPlayer
+local viewBtn, tracerBtn
+local playerListUI = panelList(pf, UDim2.fromOffset(8, 42), UDim2.fromOffset(234, 192))
+local function paintTracerBtn()
+if tracerBtn then paintOn(tracerBtn, selectedPlayer ~= nil and tracedPlayers[selectedPlayer] == true) end
+end
+local function startViewing(plr)
+local head = plr.Character and plr.Character:FindFirstChild("Head")
+if not head then return false end
+enableFreecam()
+aimFreecam(head.CFrame)
+fc.viewing, fc.genKey = plr, nil
+refreshActionUI()
+return true
+end
+local function refreshPlayers()
+for _, c in ipairs(playerListUI:GetChildren()) do
+if c:IsA("GuiObject") then c:Destroy() end
+end
+for _, plr in ipairs(Players:GetPlayers()) do
+local row = Instance.new("TextButton")
+row.Name = plr.Name
+row.Text = ""
+row.AutoButtonColor = false
+row.BackgroundColor3 = selectedPlayer == plr and TAB_ON or ROW_BG
+row.BackgroundTransparency = 0.35
+row.BorderSizePixel = 0
+row.Size = UDim2.new(1, -6, 0, 40)
+row.Parent = playerListUI
+Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+local avatar = Instance.new("ImageLabel")
+avatar.BackgroundColor3 = BG
+avatar.BackgroundTransparency = 0.3
+avatar.BorderSizePixel = 0
+avatar.Position = UDim2.fromOffset(6, 5)
+avatar.Size = UDim2.fromOffset(30, 30)
+avatar.Parent = row
+Instance.new("UICorner", avatar).CornerRadius = UDim.new(0, 6)
+task.spawn(function()
+local ok, img = pcall(function()
+return Players:GetUserThumbnailAsync(plr.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
+end)
+if ok and avatar.Parent then avatar.Image = img end
+end)
+panelText(row, plr.DisplayName, 12, UDim2.fromOffset(44, 4), UDim2.new(1, -50, 0, 16), WHITE, true)
+panelText(row, "@" .. plr.Name, 10, UDim2.fromOffset(44, 21), UDim2.new(1, -50, 0, 14), GREY, false)
+row.MouseButton1Click:Connect(function()
+selectedPlayer = plr
+saved.selUser = plr.UserId
+save()
+if fc.viewing and fc.viewing ~= plr then startViewing(plr) end
+refreshPlayers()
+paintTracerBtn()
+end)
+end
+end
+viewBtn = panelButton(pf, "View Player", UDim2.fromOffset(8, 248), UDim2.fromOffset(114, 30))
+tracerBtn = panelButton(pf, "Tracer", UDim2.fromOffset(128, 248), UDim2.fromOffset(114, 30))
+local function flash(btn, text, back)
+btn.Text = text
+task.delay(1.2, function() if btn.Parent then btn.Text = back() end end)
+end
+bind(viewBtn.MouseButton1Click, function()
+if fc.viewing then disableFreecam() return end
+if not selectedPlayer then flash(viewBtn, "Select a player", function() return "View Player" end) return end
+if not startViewing(selectedPlayer) then flash(viewBtn, "No character", function() return "View Player" end) end
+end)
+bind(tracerBtn.MouseButton1Click, function()
+if not selectedPlayer then flash(tracerBtn, "Select a player", function() return "Tracer" end) return end
+if tracedPlayers[selectedPlayer] then
+tracedPlayers[selectedPlayer] = nil
+else
+tracedPlayers[selectedPlayer] = true
+end
+saved.tracedUsers[tostring(selectedPlayer.UserId)] = tracedPlayers[selectedPlayer] and true or nil
+save()
+paintTracerBtn()
+end)
+local function restorePlayer(plr)
+if saved.tracedUsers[tostring(plr.UserId)] then tracedPlayers[plr] = true end
+if saved.selUser == plr.UserId then selectedPlayer = plr end
+end
+for _, p in ipairs(Players:GetPlayers()) do restorePlayer(p) end
+refreshPlayers()
+paintTracerBtn()
+bind(Players.PlayerAdded, function(p)
+restorePlayer(p)
+refreshPlayers()
+paintTracerBtn()
+end)
+bind(Players.PlayerRemoving, function(p)
+tracedPlayers[p] = nil
+if selectedPlayer == p then selectedPlayer = nil end
+if fc.viewing == p then disableFreecam() end
+task.defer(function() refreshPlayers() paintTracerBtn() end)
+end)
+local gensPanel, gf = makePanel("PrimaryGens", "Primary Gens", Vector2.new(210, 170), Vector2.new(0, 0), UDim2.fromOffset(2, 270))
+local gensList = panelList(gf, UDim2.fromOffset(6, 40), UDim2.fromOffset(198, 124))
+local genRows, genViewBtns, lastSig = {}, {}, nil
+local tpSelKey = type(saved.tpSel) == "string" and saved.tpSel or nil
+local genRowKeys = setmetatable({}, { __mode = "k" })
+local updateTpLabel = function() end
+local function paintGenView()
+for _, e in ipairs(genViewBtns) do
+e.btn.Text = (fc.active and not fc.viewing and fc.genKey == e.key) and "Stop" or "View"
+end
+end
+local function rebuildGens(clusters)
+for _, r in ipairs(genRows) do r:Destroy() end
+genRows, genViewBtns = {}, {}
+if #clusters == 0 then
+local e = Instance.new("TextLabel")
+e.Name = "000"
+e.BackgroundTransparency = 1
+e.Font = Enum.Font.Gotham
+e.TextSize = 11
+e.TextColor3 = GREY
+e.Text = "No generators found"
+e.Size = UDim2.new(1, -6, 0, 24)
+e.Parent = gensList
+genRows[1] = e
+return
+end
+for i, c in ipairs(clusters) do
+local row = Instance.new("Frame")
+row.Name = string.format("%03d", i)
+row.BackgroundColor3 = ROW_BG
+row.BackgroundTransparency = 0.35
+row.BorderSizePixel = 0
+row.Size = UDim2.new(1, -6, 0, 30)
+row.Parent = gensList
+Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+genRows[#genRows + 1] = row
+local selKey = clusterKey(c)
+genRowKeys[row] = selKey
+if tpSelKey == selKey then row.BackgroundColor3 = TAB_ON end
+local pick = Instance.new("TextButton")
+pick.BackgroundTransparency = 1
+pick.Text = ""
+pick.AutoButtonColor = false
+pick.Size = UDim2.fromScale(1, 1)
+pick.Parent = row
+pick.MouseButton1Click:Connect(function()
+tpSelKey = selKey
+saved.tpSel = selKey
+save()
+for r, k in pairs(genRowKeys) do
+if r.Parent then tween(r, { BackgroundColor3 = k == selKey and TAB_ON or ROW_BG }) end
+end
+updateTpLabel()
+end)
+local text = c.count > 1 and (c.tier .. "  " .. c.count .. "x") or c.tier
+panelText(row, text, 11, UDim2.fromOffset(8, 0), UDim2.new(1, -108, 1, 0), getTierColor(c.tier), true, c.tier:lower() == "void")
+local viewB = panelButton(row, "View", UDim2.new(1, -98, 0.5, -10), UDim2.fromOffset(42, 20))
+local trB = panelButton(row, "Tracer", UDim2.new(1, -52, 0.5, -10), UDim2.fromOffset(46, 20))
+viewB.TextSize, trB.TextSize = 10, 10
+local key = clusterKey(c)
+genViewBtns[#genViewBtns + 1] = { btn = viewB, key = key }
+viewB.Text = (fc.active and not fc.viewing and fc.genKey == key) and "Stop" or "View"
+viewB.MouseButton1Click:Connect(function()
+if fc.active and not fc.viewing and fc.genKey == key then disableFreecam() return end
+enableFreecam()
+local cen = liveCentroid(c)
+aimFreecam(CFrame.new(cen + Vector3.new(0, 15 + c.radius * 0.6, 15 + c.radius * 0.8), cen))
+fc.viewing, fc.genKey = nil, key
+refreshActionUI()
+end)
+paintOn(trB, clusterTraced(c))
+trB.MouseButton1Click:Connect(function()
+local want = not clusterTraced(c)
+for _, m in ipairs(c.members) do tracedGens[m.inst] = want or nil end
+saved.genTrace[key] = want or nil
+save()
+paintOn(trB, want)
+end)
+end
+end
+local function doScan()
+local ok, clusters = pcall(scanGenClusters)
+if not (ok and clusters) then return end
+for _, c in ipairs(clusters) do
+if saved.genTrace[clusterKey(c)] and not clusterTraced(c) then
+for _, m in ipairs(c.members) do tracedGens[m.inst] = true end
+end
+end
+latestClusters = clusters
+updateTpLabel()
+local parts = {}
+for i, c in ipairs(clusters) do
+parts[i] = c.tier .. ":" .. c.count .. ":" .. math.floor(c.pos.X / 8) .. ":" .. math.floor(c.pos.Z / 8) .. ":" .. (clusterTraced(c) and "1" or "0")
+end
+local sig = table.concat(parts, "|")
+if sig ~= lastSig then
+lastSig = sig
+rebuildGens(clusters)
+end
+end
+task.spawn(function()
+while alive do
+if gensPanel.open or next(tracedGens) ~= nil or next(saved.genTrace) ~= nil then doScan() end
+task.wait(2)
+end
+end)
+local tpPanel, tf = makePanel("GenTP", "Teleportation", Vector2.new(210, 164), Vector2.new(0, 0), UDim2.fromOffset(2, 432))
+ui.run(function() -- own function so these locals don't add to the main chunk's register count
+local tpAbove = panelText(tf, "Above Gen: select a gen", 11, UDim2.fromOffset(10, 42), UDim2.new(1, -20, 0, 18), WHITE, true)
+local tpBtn = panelButton(tf, "Anchor TP", UDim2.fromOffset(8, 66), UDim2.new(1, -16, 0, 30))
+local camBtn = panelButton(tf, "Freecam TP", UDim2.fromOffset(8, 102), UDim2.new(1, -16, 0, 30))
+local tpStatus = panelText(tf, "", 11, UDim2.fromOffset(10, 138), UDim2.new(1, -20, 0, 18), GREY, false)
+-- mode: "idle", "gen" (anchored on a gen), "cam" (Y freecam), "hold" (anchored after TP to freecam)
+local mode = "idle"
+local cam3 = nil -- freecam session data while mode == "cam"
+local joyFrame = Instance.new("Frame")
+joyFrame.Name = "Joysticks"
+joyFrame.Position = loadPos("joy_frame", UDim2.fromOffset(230, 440))
+joyFrame.Size = UDim2.fromOffset(52, 112)
+joyFrame.BackgroundColor3 = BG
+joyFrame.BackgroundTransparency = 0.25
+joyFrame.BorderSizePixel = 0
+joyFrame.Visible = false
+joyFrame.Active = true
+local joyGui = Instance.new("ScreenGui")
+joyGui.Name = "AlbaniansJoy"
+joyGui.ResetOnSpawn = false
+joyGui.DisplayOrder = 5
+joyGui.Parent = gui.Parent or CoreGui
+joyFrame.Parent = joyGui
+local joyScale = addScale(joyFrame)
+local prevStopJoy = env.__AlbaniansStop
+env.__AlbaniansStop = function()
+pcall(function() joyGui:Destroy() end)
+if prevStopJoy then prevStopJoy() end
+end
+Instance.new("UICorner", joyFrame).CornerRadius = UDim.new(0, 6)
+stroke(joyFrame)
+makeDrag(joyFrame, joyFrame, joyScale, "joy_frame")
+local joyHeld = {}
+local function joyButton(text, y, dir)
+local b = panelButton(joyFrame, text, UDim2.fromOffset(6, y), UDim2.fromOffset(40, 46))
+b.TextSize = 18
+bind(b.InputBegan, function(input)
+local t = input.UserInputType
+if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+joyHeld[dir] = input
+paintOn(b, true)
+end
+end)
+return b
+end
+local joyUp   = joyButton("\u{25B2}", 6, 1)
+local joyDown = joyButton("\u{25BC}", 60, -1)
+local function joyClear()
+joyHeld = {}
+paintOn(joyUp, false)
+paintOn(joyDown, false)
+end
+local function joyNet()
+return (joyHeld[1] and 1 or 0) - (joyHeld[-1] and 1 or 0)
+end
+local function setMode(m)
+mode = m
+joyClear()
+joyFrame.Visible = m == "gen" or m == "cam"
+tpBtn.Text = m == "gen" and "Unanchor to TP" or (m == "cam" and "Cancel Freecam" or "Anchor TP")
+camBtn.Text = m == "cam" and "TP to Freecam" or (m == "hold" and "Unanchor" or "Freecam TP")
+paintOn(tpBtn, m == "gen")
+paintOn(camBtn, m == "cam" or m == "hold")
+if m == "idle" then tpStatus.Text = "" end
+end
+local function unanchor()
+local _, hrp = getChar()
+if hrp and not fc.active then hrp.Anchored = false end
+end
+local function setLocalHidden(parts, hidden)
+for _, p in ipairs(parts) do
+if p.Parent then p.LocalTransparencyModifier = hidden and 1 or 0 end
+end
+end
+local function headParts(char, head)
+local parts = { head }
+for _, a in ipairs(char:GetChildren()) do
+if a:IsA("Accessory") then
+local handle = a:FindFirstChild("Handle")
+if handle and handle:IsA("BasePart") then parts[#parts + 1] = handle end
+end
+end
+return parts
+end
+local function thirdPerson()
+local cam = Workspace.CurrentCamera
+local _, _, hum = getChar()
+if not cam then return end
+if hum then cam.CameraSubject = hum end
+cam.CameraType = Enum.CameraType.Custom
+lp.CameraMode = Enum.CameraMode.Classic
+-- briefly raising the minimum zoom pushes the camera out if it was zoomed into first person
+local oldMin = lp.CameraMinZoomDistance
+local push = math.min(10, lp.CameraMaxZoomDistance)
+if oldMin < push then
+lp.CameraMinZoomDistance = push
+task.delay(0.2, function() lp.CameraMinZoomDistance = oldMin end)
+end
+end
+-- Ends the freecam session and restores the normal camera. Leaves anchoring to the caller.
+local function closeCam()
+if not cam3 then return end
+setLocalHidden(cam3.hidden, false)
+if cam3.mouseLook then UserInputService.MouseBehavior = Enum.MouseBehavior.Default end
+cam3 = nil
+if not fc.active then thirdPerson() end
+end
+local function release()
+if mode == "idle" then return end
+closeCam()
+unanchor()
+setMode("idle")
+end
+local function aimed(s)
+return CFrame.new(s.pos) * CFrame.Angles(0, s.yaw, 0) * CFrame.Angles(s.pitch, 0, 0)
+end
+local function openCam()
+if ui.farmActive and ui.farmActive() then
+flash(camBtn, "Stop Auto Collect first", function() return "Freecam TP" end)
+return
+end
+if fc.active then disableFreecam() end
+release()
+local char, hrp = getChar()
+local head = char and char:FindFirstChild("Head")
+local cam = Workspace.CurrentCamera
+if not (hrp and head and cam) then
+flash(camBtn, "No character", function() return "Freecam TP" end)
+return
+end
+local look = cam.CFrame.LookVector
+cam3 = {
+root = hrp,
+pos = head.Position,
+headOffset = head.Position.Y - hrp.Position.Y,
+yaw = math.atan2(-look.X, -look.Z),
+pitch = math.asin(math.clamp(look.Y, -1, 1)),
+hidden = headParts(char, head),
+look = nil, -- the touch or mouse button currently turning the camera
+mouseLook = false,
+}
+pcall(function() hrp.AssemblyLinearVelocity = Vector3.zero end)
+hrp.Anchored = true
+cam.CameraType = Enum.CameraType.Scriptable
+cam.CFrame = aimed(cam3)
+setMode("cam")
+tpStatus.Text = "Drag to look, arrows move up/down"
+end
+local function tpToCam()
+local s = cam3
+local _, hrp = getChar()
+if not s or not hrp or hrp ~= s.root then release() return end
+-- keep X/Z and facing; put the head at the camera's height, so not moving the camera means not moving you
+local y = s.pos.Y - s.headOffset
+hrp.Anchored = true
+hrp.CFrame = hrp.CFrame + Vector3.new(0, y - hrp.Position.Y, 0)
+pcall(function() hrp.AssemblyLinearVelocity = Vector3.zero end)
+closeCam()
+setMode("hold")
+tpStatus.Text = string.format("Anchored at Y %.1f - unanchor anytime", y)
+pcall(notify, "Teleportation", "Anchored. Press Unanchor whenever you're ready.", "ok")
+end
+bind(tpBtn.MouseButton1Click, function()
+if mode == "gen" or mode == "cam" then release() return end
+local _, hrp = getChar()
+if not hrp then
+flash(tpBtn, "No character", function() return "Anchor TP" end)
+return
+end
+local c
+for _, cl in ipairs(latestClusters) do
+if clusterKey(cl) == tpSelKey then c = cl end
+end
+if not c then
+flash(tpBtn, "Select a gen first", function() return "Anchor TP" end)
+return
+end
+local cen  = liveCentroid(c)
+local pos  = hrp.Position
+if math.abs(pos.X - cen.X) > CONFIG.TpRange or math.abs(pos.Z - cen.Z) > CONFIG.TpRange then
+flash(tpBtn, "Too far from gen", function() return "Anchor TP" end)
+return
+end
+hrp.CFrame = CFrame.new(cen.X, cen.Y, cen.Z) * (hrp.CFrame - hrp.CFrame.Position) -- the generator's actual Y level
+pcall(function() hrp.AssemblyLinearVelocity = Vector3.zero end)
+hrp.Anchored = true
+setMode("gen")
+tpStatus.Text = ""
+end)
+bind(camBtn.MouseButton1Click, function()
+if mode == "cam" then tpToCam()
+elseif mode == "hold" then release()
+else openCam() end
+end)
+bind(UserInputService.InputBegan, function(input, gp)
+if not cam3 or gp or cam3.look then return end
+if input.UserInputType == Enum.UserInputType.Touch then
+cam3.look = input
+elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+cam3.look, cam3.mouseLook = input, true
+UserInputService.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
+end
+end)
+bind(UserInputService.InputChanged, function(input)
+if not cam3 or not cam3.look then return end
+local sens
+if input == cam3.look then
+sens = 0.006
+elseif cam3.mouseLook and input.UserInputType == Enum.UserInputType.MouseMovement then
+sens = 0.002
+else
+return
+end
+cam3.yaw -= input.Delta.X * sens
+cam3.pitch = math.clamp(cam3.pitch - input.Delta.Y * sens, -math.rad(82), math.rad(82))
+end)
+bind(UserInputService.InputEnded, function(input)
+for dir, held in pairs(joyHeld) do
+local sameMouse = held.UserInputType == Enum.UserInputType.MouseButton1
+and input.UserInputType == Enum.UserInputType.MouseButton1
+if held == input or sameMouse then
+joyHeld[dir] = nil
+paintOn(dir == 1 and joyUp or joyDown, false)
+end
+end
+if not cam3 or not cam3.look then return end
+if input == cam3.look or (cam3.mouseLook and input.UserInputType == Enum.UserInputType.MouseButton2) then
+if cam3.mouseLook then UserInputService.MouseBehavior = Enum.MouseBehavior.Default end
+cam3.look, cam3.mouseLook = nil, false
+end
+end)
+bind(RunService.RenderStepped, function(dt)
+if not cam3 then return end
+local cam = Workspace.CurrentCamera
+if not cam then return end
+if fc.active then release() return end -- the other freecam / player view took the camera
+cam3.pos += Vector3.new(0, joyNet() * CONFIG.JoySpeed * dt, 0)
+cam.CameraType = Enum.CameraType.Scriptable
+cam.CFrame = aimed(cam3)
+setLocalHidden(cam3.hidden, (cam.CFrame.Position - cam3.hidden[1].Position).Magnitude < 3)
+end)
+bind(RunService.Heartbeat, function(dt)
+if mode == "idle" then return end
+local _, hrp = getChar()
+if not hrp then return end
+if not hrp.Anchored then hrp.Anchored = true end
+if mode == "gen" and joyNet() ~= 0 then
+hrp.CFrame = hrp.CFrame + Vector3.new(0, joyNet() * CONFIG.JoySpeed * dt, 0)
+end
+end)
+ui.run(function()
+local base = gensPanel.show
+gensPanel.show = function(v)
+base(v)
+tpPanel.show(v)
+if not v and mode == "cam" and not ui.uiHidden then release() end
+end
+end)
+tpPanel.onHide = release -- closing the panel must not leave you stuck anchored
+updateTpLabel = function()
+local c
+for _, cl in ipairs(latestClusters) do
+if clusterKey(cl) == tpSelKey then c = cl end
+end
+tpAbove.Text = c and ("Above Gen: " .. c.tier .. (c.count > 1 and ("  " .. c.count .. "x") or "")) or "Above Gen: select a gen"
+end
+bind(lp.CharacterAdded, release)
+local prevStopTp = env.__AlbaniansStop
+env.__AlbaniansStop = function()
+pcall(release)
+if prevStopTp then prevStopTp() end
+end
+end)
+refreshActionUI = function()
+if freecamBtn then freecamBtn.Text = fc.active and "Stop Freecam" or "Freecam" end
+if viewBtn then viewBtn.Text = fc.viewing and "Stop Viewing" or "View Player" end
+paintGenView()
+end
+local prevStop = env.__AlbaniansStop
+env.__AlbaniansStop = function()
+pcall(disableFreecam)
+pcall(function() espGui:Destroy() end)
+if prevStop then prevStop() end
+end
+local mainPage    = ui.addTab("Main")
+ui.autoPage = ui.addTab("Auto")
+local statsPage   = ui.addTab("Stats")
+local specialPage = ui.addTab("Special")
+local miscPage    = ui.addTab("UI") -- was "Misc" / "HUD"
+local swingRow = ui.addToggle(mainPage, "Auto Swing Sword", "Swings while the sword is equipped", function(v)
+state.swing = v
+end, "swing")
+local bombRow = ui.addToggle(mainPage, "Instant Bomb", "Shows a Bomb button on the right", function(v)
+state.bomb = v
+ui.setBombButton(v)
+end, "bomb")
+local speedRow = ui.addToggle(mainPage, "Speed Bypass", "Max " .. CONFIG.SpeedMax, function(v)
+state.speed = v
+end, "speed")
+ui.run(function()
+speedRow.label.Size = UDim2.new(1, -120, 0, 16)
+speedRow.sub.Size = UDim2.new(1, -120, 0, 14)
+local box = Instance.new("TextBox")
+box.AnchorPoint = Vector2.new(1, 0.5)
+box.Position = UDim2.new(1, -56, 0.5, 0)
+box.Size = UDim2.fromOffset(44, 22)
+box.BackgroundColor3 = BOX_BG
+box.BorderSizePixel = 0
+box.Font = Enum.Font.GothamBold
+box.TextSize = 12
+box.TextColor3 = WHITE
+box.PlaceholderText = "speed"
+box.PlaceholderColor3 = GREY
+box.ClearTextOnFocus = false
+box.Text = tostring(speedValue)
+box.Parent = speedRow.row
+Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
+stroke(box, 0.85)
+bind(box.FocusLost, function()
+local n = tonumber(box.Text)
+if n then
+speedValue = math.clamp(n, 1, CONFIG.SpeedMax)
+saved.speed = speedValue
+save()
+end
+box.Text = tostring(speedValue)
+end)
+end)
+-- AUTO FARM (Main tab). Cycle: walk to A, place Temporary walls then the chosen generators, reset,
+-- wait the collect time, walk to B, place the Temporary tower, repeat. Generator, amount and collect time are editable.
+ui.run(function()
+local F = {
+A = Vector3.new(-14.0, 6, -74.2),
+B = Vector3.new(-18, 6, -74), -- collect/tower spot (exact X and Z, Y lowered by 1)
+TempFirst = 40,
+TowerDelay = 0.08, -- seconds between each tower block (small delay so you don't get stuck going up)
+PlaceDelay = 1,
+SnapDist = 8,
+WalkTimeout = 40,
+StallTime = 5,
+RespawnTimeout = 20,
+DriftDist = 0.1, -- studs (X/Z) you can drift from the spot before being teleported back (tight so placement stays exact)
+DropDist = 6, -- studs you can fall below your highest point before being teleported back
+good = nil, -- last good position: spot X/Z, highest Y reached while placing
+run = 0,
+RESTART = "restart", -- returned by steps when you died or fell in collect mode
+FallY = -10, -- falling below this Y counts as fallen
+mode = nil, -- "farm" (full loop), "collect" (auto collect loop) or "build" (one build)
+commons = math.clamp(math.floor(tonumber(saved.farmCommons) or 300), 1, 100000),
+collect = 720, -- seconds between collections (editable in the Collect (s) box)
+}
+state.autofarm = false
+-- item = Data.Inventory name and first PlaceItem arg, kind = third PlaceItem arg
+-- Generators come from Data.Inventory. Walls/blocks are never listed.
+-- kind = third PlaceItem arg: "Generator" for cash gens, "TixGenerator" for tix gens (picked per generator in the list).
+F.WALLS = { Bedrock = true, Granite = true, Grass = true, ReinforcedDoor = true, Temporary = true, Transparent = true }
+F.WALL_WORDS = { "wall", "door", "brick", "glass", "stone", "wood", "plank", "fence", "block", "bedrock" }
+F.isWall = function(name)
+if ui.genRank and ui.genRank[name:lower()] then return false end
+if F.WALLS[name] then return true end
+local low = name:lower()
+for _, w in ipairs(F.WALL_WORDS) do
+if low:find(w, 1, true) then return true end
+end
+return false
+end
+F.kindOf = function(name)
+local k = type(saved.farmKinds) == "table" and saved.farmKinds[name]
+if k == "Generator" or k == "TixGenerator" then return k end
+local low = tostring(name):lower()
+if low == "phenomenal" or low:find("tix", 1, true) then return "TixGenerator" end
+return "Generator"
+end
+F.gen = type(saved.farmGen) == "string" and not F.isWall(saved.farmGen) and saved.farmGen or "Common"
+if saved.farmWaitV == 2 and tonumber(saved.farmWait) then F.collect = math.clamp(tonumber(saved.farmWait), 0, 3600) end
+local IDLE_TEXT = "Collect: countdown + gens. Build: places gens"
+F.live = function(run)
+return alive and F.mode ~= nil and F.run == run
+end
+F.status = function(text)
+if ui.farmStatus and ui.farmStatus.Text ~= text then ui.farmStatus.Text = text end
+end
+F.item = function(name)
+local data = lp:FindFirstChild("Data")
+local inv = data and data:FindFirstChild("Inventory")
+local it = inv and inv:FindFirstChild(name)
+if it and (it:IsA("NumberValue") or it:IsA("IntValue")) then return it end
+end
+F.remote = function()
+local ev = game:GetService("ReplicatedStorage"):FindFirstChild("Events")
+local r = ev and ev:FindFirstChild("PlaceItem")
+if r and r:IsA("RemoteEvent") then return r end
+end
+F.target = function()
+local char, hrp = getChar()
+if not hrp then return nil, "No character" end
+local pos = hrp.Position
+local params = RaycastParams.new()
+params.FilterType = Enum.RaycastFilterType.Exclude
+params.FilterDescendantsInstances = { char }
+params.RespectCanCollide = true
+local hit = Workspace:Raycast(pos, Vector3.new(0, -50, 0), params)
+if not hit then return nil, "No surface under you" end
+return Vector3.new(pos.X, hit.Position.Y, pos.Z)
+end
+F.place = function(name, kind, count, run, label, stepDelay)
+local item = F.item(name)
+if not item then return "Inventory item '" .. name .. "' not found" end
+local startValue = item.Value
+if startValue < count then
+return string.format("Not enough %s: have %s, need %s", name, tostring(startValue), tostring(count))
+end
+local lastValue, lastChange = item.Value, os.clock()
+while startValue - item.Value < count do
+if not F.live(run) then return "Stopped" end
+if F.auto() and F.fallen() then return F.RESTART end
+if item.Value <= 0 then return "Out of " .. name end
+if item.Value ~= lastValue then
+lastValue, lastChange = item.Value, os.clock()
+elseif os.clock() - lastChange > F.StallTime then
+return "Placing " .. name .. " stalled"
+end
+local char, root = getChar()
+if root and F.good then
+local p = root.Position
+local dx, dz = p.X - F.good.X, p.Z - F.good.Z
+if F.auto() and p.Y < F.good.Y - F.DropDist then return F.RESTART end
+if math.sqrt(dx * dx + dz * dz) > F.DriftDist or p.Y < F.good.Y - F.DropDist then
+-- You moved or fell off: put you back on the last good spot.
+root.AssemblyLinearVelocity = Vector3.zero
+root.AssemblyAngularVelocity = Vector3.zero
+char:PivotTo(CFrame.new(F.good.X, math.max(p.Y, F.good.Y), F.good.Z) * (root.CFrame - root.CFrame.Position))
+F.good = Vector3.new(F.good.X, math.max(p.Y, F.good.Y), F.good.Z)
+F.status("Moved, teleporting back")
+lastChange = os.clock()
+elseif p.Y > F.good.Y then
+F.good = Vector3.new(F.good.X, p.Y, F.good.Z) -- the tower is raising you
+end
+end
+local remote = F.remote()
+if not remote then return "PlaceItem remote not found" end
+local target, why = F.target()
+if not target then return F.auto() and F.RESTART or why end
+remote:FireServer(name, target, kind)
+F.status(string.format("%s %d/%d", label, math.max(0, startValue - item.Value), count))
+RunService.Heartbeat:Wait()
+if stepDelay and stepDelay > 0 then task.wait(stepDelay) end
+end
+return nil
+end
+F.towerCount = function()
+return F.TempFirst + F.commons -- 40 + generator amount
+end
+F.walk = function(goal, run)
+local _, hrp = getChar()
+if not hrp then return F.auto() and F.RESTART or "No character" end
+local path = PathfindingService:CreatePath(AGENT)
+local okPath = pcall(function() path:ComputeAsync(hrp.Position, goal) end)
+local wps = {}
+if okPath and path.Status == Enum.PathStatus.Success then wps = path:GetWaypoints() end
+if #wps == 0 then wps = { { Position = hrp.Position, Action = Enum.PathWaypointAction.Walk } } end
+wps[#wps + 1] = { Position = goal, Action = Enum.PathWaypointAction.Walk }
+local started = os.clock()
+for i = 2, #wps do
+local wp = wps[i]
+local lastPos, lastMove, jumped = nil, os.clock(), false
+while true do
+if not F.live(run) then releaseAll() return "Stopped" end
+local _, root, hum = getChar()
+if not root then releaseAll() return F.auto() and F.RESTART or "No character" end
+if F.auto() and root.Position.Y < F.FallY then releaseAll() return F.RESTART end
+local pos = root.Position
+local gx, gz = goal.X - pos.X, goal.Z - pos.Z
+local goalDist = math.sqrt(gx * gx + gz * gz)
+if goalDist <= F.SnapDist or os.clock() - started > F.WalkTimeout then
+releaseAll()
+return nil
+end
+local to = wp.Position - pos
+local flat = Vector3.new(to.X, 0, to.Z)
+if flat.Magnitude <= CONFIG.WaypointDist then break end
+if wp.Action == Enum.PathWaypointAction.Jump and not jumped then
+local feetY = pos.Y - (hum.HipHeight + root.Size.Y / 2)
+if wp.Position.Y - feetY > CONFIG.JumpHeight then
+jumped = true
+tapJump()
+end
+end
+pressDirection(flat.Unit)
+if not lastPos or (pos - lastPos).Magnitude > 1 then
+lastPos, lastMove = pos, os.clock()
+else
+local idle = os.clock() - lastMove
+if idle > CONFIG.JumpStuck and not jumped then
+jumped = true
+tapJump()
+end
+if idle > CONFIG.StuckTime then
+releaseAll()
+break
+end
+end
+F.status(string.format("Walking, %.0f studs left", goalDist))
+RunService.Heartbeat:Wait()
+end
+end
+releaseAll()
+return nil
+end
+F.snap = function(goal, run)
+local untilTime = os.clock() + F.PlaceDelay
+repeat
+if not F.live(run) then return "Stopped" end
+local char, hrp = getChar()
+if not hrp then return F.auto() and F.RESTART or "No character" end
+hrp.AssemblyLinearVelocity = Vector3.zero
+hrp.AssemblyAngularVelocity = Vector3.zero
+char:PivotTo(CFrame.new(goal) * (hrp.CFrame - hrp.CFrame.Position))
+F.status("Teleported, waiting to place")
+RunService.Heartbeat:Wait()
+until os.clock() >= untilTime
+F.good = goal
+return nil
+end
+F.reset = function(run)
+releaseAll()
+local old = lp.Character
+local _, _, hum = getChar()
+if hum then pcall(function() hum.Health = 0 end) end
+local deadline = os.clock() + F.RespawnTimeout
+while true do
+if not F.live(run) then return "Stopped" end
+local c = getChar()
+if c and c ~= old then
+task.wait(0.5)
+lastReset = os.clock()
+blacklist = {}
+return nil
+end
+if os.clock() > deadline then return "Respawn timed out" end
+F.status("Resetting...")
+task.wait(0.1)
+end
+end
+F.sleepRaw = function(seconds, label, run, keepStars)
+local untilTime = os.clock() + seconds
+while os.clock() < untilTime do
+if not F.live(run) then return "Stopped" end
+if keepStars and not state.walk then state.walk = true ui.starsHold = false end
+if F.auto() and F.fallen() then return F.RESTART end
+F.status(string.format("%s %ds", label, math.ceil(untilTime - os.clock())))
+task.wait(0.25)
+end
+return nil
+end
+F.sleep = function(seconds, label, run, keepStars)
+ui.farmIdle = true -- only the waiting part of the farm lets Auto Kill Bosses move you
+local r = F.sleepRaw(seconds, label, run, keepStars)
+ui.farmIdle = false
+return r
+end
+F.auto = function()
+return F.mode == "collect" or F.mode == "farm"
+end
+ui.farmActive = function() return F.mode ~= nil end
+F.fallen = function()
+if ui.walkResetting then return false end
+local _, hrp = getChar()
+if not hrp then return true end
+return hrp.Position.Y < F.FallY
+end
+F.stars = function(on)
+ui.starsHold = not on
+state.walk = on -- farm always collects stars, even if the Auto Walk toggle is off
+if on then blacklist = {} end
+if not on then releaseAll() end
+end
+F.restoreStars = function()
+ui.starsHold = false
+state.walk = ui.starsWanted == true
+end
+F.recover = function(run)
+if getChar() then return F.reset(run) end
+local t0 = os.clock()
+while os.clock() - t0 < F.RespawnTimeout do
+if not F.live(run) then return "Stopped" end
+if getChar() then
+task.wait(0.5)
+return nil
+end
+task.wait(0.1)
+end
+return "Respawn timed out"
+end
+F.collectIter = function(run)
+local r
+local _, hrp0 = getChar()
+if hrp0 and (hrp0.Position - CONFIG.SpawnPos).Magnitude > CONFIG.SpawnNear then
+r = F.reset(run) if r then return r end
+end
+-- Collect never forces stars on, but during the countdown your own toggles (Auto Walk to Stars, Sun, Multi,
+-- Bosses...) run as normal. Stars are held again the moment Collect starts walking / placing.
+F.restoreStars()
+r = F.sleep(F.collect, "Collecting", run, false)
+F.stars(false)
+if r then return r end
+r = F.reset(run) if r then return r end
+F.status("Walking to the tower spot")
+r = F.walk(F.B, run) if r then return r end
+r = F.snap(F.B, run) if r then return r end
+r = F.place("Temporary", "Wall", F.towerCount(), run, "Tower", F.TowerDelay) if r then return r end
+return nil
+end
+F.buildPhase = function(run)
+local r
+F.status("Walking to the generator spot")
+r = F.walk(F.A, run) if r then return r end
+r = F.snap(F.A, run) if r then return r end
+r = F.place("Temporary", "Wall", F.TempFirst, run, "Temp") if r then return r end
+r = F.place(F.gen, F.kindOf(F.gen), F.commons, run, F.gen) if r then return r end
+return nil
+end
+F.collectPhase = function(run)
+local r
+r = F.reset(run) if r then return r end
+r = F.sleep(F.collect, "Collecting", run) if r then return r end
+F.status("Walking to the tower spot")
+r = F.walk(F.B, run) if r then return r end
+r = F.snap(F.B, run) if r then return r end
+r = F.place("Temporary", "Wall", F.towerCount(), run, "Tower", F.TowerDelay) if r then return r end
+return nil
+end
+F.cycle = function(run)
+local r = F.buildPhase(run)
+if r then return r end
+return F.collectPhase(run)
+end
+F.syncUI = function()
+if ui.collectBtn then
+ui.collectBtn.Text = F.mode == "collect" and "Collect: ON" or "Collect"
+paintOn(ui.collectBtn, F.mode == "collect")
+end
+saved.toggles.autofarm = nil
+save()
+end
+F.stop = function()
+F.mode = nil
+ui.farmIdle = false
+F.run += 1
+releaseAll()
+F.restoreStars()
+F.syncUI()
+F.status(IDLE_TEXT)
+end
+F.start = function(mode)
+F.restoreStars()
+F.mode = mode
+F.run += 1
+local run = F.run
+F.syncUI()
+task.spawn(function()
+local reason, kind = "Stopped", "error"
+local ok, err = pcall(function()
+local t0 = os.clock()
+while F.live(run) and not getChar() and os.clock() - t0 < 15 do task.wait(0.2) end
+if mode == "build" then
+local r = F.buildPhase(run)
+if r then reason = r else F.built = true reason, kind = "Build done", "ok" end
+return
+end
+local cycles = 0
+while F.live(run) do
+local r
+r = F.collectIter(run)
+if r == F.RESTART then
+F.stars(false)
+F.status("Fell or died, restarting")
+r = F.recover(run)
+end
+if r then
+reason = r
+return
+end
+cycles += 1
+F.status("Cycle " .. cycles .. " done")
+end
+end)
+if not ok then
+reason, kind = "Error, see console", "error"
+warn("[Albanians] autofarm", err)
+end
+releaseAll()
+if F.run == run then F.restoreStars() ui.farmIdle = false end
+if alive and F.run == run and F.mode ~= nil then
+F.mode = nil
+F.syncUI()
+F.status(reason)
+pcall(notify, "Auto Collect", reason, kind)
+end
+end)
+end
+F.genRow = function() -- own function so these locals don't add to the main chunk's register count
+-- Inline dropdown inside the Auto page: no overlay, no ZIndex, no position mirroring.
+-- Every instance gets its properties before Parent, so the window fader records the right values.
+local function box(class, parent, props)
+local o = Instance.new(class)
+if o:IsA("GuiObject") then o.BorderSizePixel = 0 end
+for k, v in pairs(props) do o[k] = v end
+o.Parent = parent
+return o
+end
+local function round(o)
+box("UICorner", o, { CornerRadius = UDim.new(0, 6) })
+return o
+end
+
+local header = round(box("TextButton", ui.autoPage, {
+Text = "", AutoButtonColor = false, Size = UDim2.new(1, -6, 0, 44),
+BackgroundColor3 = ROW_BG, BackgroundTransparency = 0.35,
+LayoutOrder = #ui.autoPage:GetChildren(),
+}))
+panelText(header, "Generator", 13, UDim2.fromOffset(10, 6), UDim2.new(1, -40, 0, 16), WHITE, true)
+local info = panelText(header, "Reading Inventory...", 11, UDim2.fromOffset(10, 24), UDim2.new(1, -40, 0, 14), GREY, false)
+local chev = panelText(header, "v", 14, UDim2.new(1, -26, 0, 12), UDim2.fromOffset(16, 20), GREY, true)
+chev.TextXAlignment = Enum.TextXAlignment.Center
+
+local list = box("Frame", ui.autoPage, {
+Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+BackgroundTransparency = 1, Visible = false,
+LayoutOrder = #ui.autoPage:GetChildren(),
+})
+box("UIListLayout", list, { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder })
+local empty = panelText(list, "No generators in Inventory", 11, UDim2.new(), UDim2.new(1, 0, 0, 24), GREY, false)
+empty.TextXAlignment = Enum.TextXAlignment.Center
+F.genFrame, F.genList = header, list
+
+local rows, owned = {}, {}
+local invFound = false
+local showOther, otherCount = false, 0
+local otherBtn = panelButton(list, "Show other items", UDim2.new(), UDim2.new(1, 0, 0, 28))
+otherBtn.LayoutOrder = 100000
+
+local function short(v)
+v = tonumber(v) or 0
+local units = { { 1e15, "Qd" }, { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }
+for _, u in ipairs(units) do
+if math.abs(v) >= u[1] then return string.format("%.2f%s", v / u[1], u[2]) end
+end
+return tostring(math.floor(v))
+end
+local function kindText(name)
+return F.kindOf(name) == "TixGenerator" and "Tix" or "Gen"
+end
+local function setLit(b, on)
+if b:GetAttribute("on") == on then return end
+b:SetAttribute("on", on)
+paintOn(b, on)
+end
+local function paint()
+for name, r in pairs(rows) do
+local selected = name == F.gen
+r.pick.Text = selected and "Selected" or "Select"
+setLit(r.pick, selected)
+r.kind.Text = kindText(name)
+r.count.Text = "x" .. short(owned[name]) .. " owned"
+end
+local have = tonumber(owned[F.gen]) or 0
+if not invFound then
+info.Text = "Inventory not found yet"
+elseif have > 0 then
+info.Text = string.format("%s  x%s  (%s)", F.gen, short(have), kindText(F.gen))
+else
+info.Text = F.gen .. " - none owned"
+end
+empty.Visible = next(rows) == nil
+otherBtn.Visible = otherCount > 0
+otherBtn.Text = showOther and "Hide other items" or string.format("Show other items (%d)", otherCount)
+end
+local function setOpen(v)
+list.Visible = v
+chev.Text = v and "^" or "v"
+end
+local function stopBuilding()
+if F.mode == "build" then F.stop() end
+F.built = false -- the next Build uses the new choice
+end
+local function choose(name)
+if F.gen ~= name then
+stopBuilding()
+F.gen = name
+saved.farmGen = name
+save()
+end
+setOpen(false)
+paint()
+end
+local function toggleKind(name)
+if name == F.gen then stopBuilding() end
+if type(saved.farmKinds) ~= "table" then saved.farmKinds = {} end
+saved.farmKinds[name] = F.kindOf(name) == "TixGenerator" and "Generator" or "TixGenerator"
+save()
+paint()
+end
+local function makeRow(name)
+-- The row is a plain Frame so a finger drag on it scrolls the page; only the two buttons react.
+local row = round(box("Frame", list, {
+Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = ROW_BG, BackgroundTransparency = 0.35,
+}))
+panelText(row, name, 13, UDim2.fromOffset(10, 6), UDim2.new(1, -140, 0, 16), WHITE, true)
+local count = panelText(row, "", 11, UDim2.fromOffset(10, 24), UDim2.new(1, -140, 0, 14), GREY, false)
+local kind = panelButton(row, kindText(name), UDim2.new(1, -124, 0, 8), UDim2.fromOffset(42, 28))
+local pick = panelButton(row, "Select", UDim2.new(1, -76, 0, 8), UDim2.fromOffset(68, 28))
+local c1 = bind(kind.Activated, function() toggleKind(name) end)
+local c2 = bind(pick.Activated, function() choose(name) end)
+return { row = row, count = count, kind = kind, pick = pick, conns = { c1, c2 } }
+end
+local function rankOf(name)
+return (ui.genRank and ui.genRank[name:lower()]) or 999
+end
+-- Walls can't be told apart reliably by name, so only known generator names are listed by default.
+local function isGen(name)
+local low = name:lower()
+return rankOf(name) ~= 999 or low == "phenomenal" or low:find("tix", 1, true) ~= nil
+end
+local function refresh()
+local data = lp:FindFirstChild("Data")
+local inv = data and data:FindFirstChild("Inventory")
+invFound = inv ~= nil
+owned = {}
+for _, it in ipairs(inv and inv:GetChildren() or {}) do
+if (it:IsA("NumberValue") or it:IsA("IntValue")) and it.Value > 0 and (isGen(it.Name) or not F.isWall(it.Name)) then
+owned[it.Name] = it.Value
+end
+end
+local names = {}
+otherCount = 0
+for name in pairs(owned) do
+local gen = isGen(name)
+if not gen then otherCount += 1 end
+if gen or showOther or name == F.gen then names[#names + 1] = name end
+end
+local listed = {}
+for _, name in ipairs(names) do listed[name] = true end
+for name, r in pairs(rows) do
+if not listed[name] then
+for _, c in ipairs(r.conns) do c:Disconnect() end
+r.row:Destroy()
+rows[name] = nil
+end
+end
+table.sort(names, function(a, b)
+local ra, rb = rankOf(a), rankOf(b)
+if ra ~= rb then return ra < rb end
+return a < b
+end)
+for i, name in ipairs(names) do
+rows[name] = rows[name] or makeRow(name)
+rows[name].row.LayoutOrder = i
+end
+-- Default only when the player has never picked one; a saved choice is never overwritten.
+-- Picks the highest ranked owned generator.
+if saved.farmGen == nil and F.mode == nil and not owned[F.gen] then
+local best
+for _, name in ipairs(names) do
+if rankOf(name) ~= 999 then best = name end
+end
+if best then
+F.gen = best
+F.built = false
+end
+end
+paint()
+end
+
+bind(otherBtn.Activated, function()
+showOther = not showOther
+pcall(refresh)
+end)
+bind(header.Activated, function()
+setOpen(not list.Visible)
+if list.Visible then pcall(refresh) end
+end)
+task.spawn(function()
+while alive and header.Parent do
+local ok, err = pcall(refresh)
+if not ok then warn("[Albanians] generator list", err) end
+task.wait(1)
+end
+end)
+end
+F.genRow()
+local cfgRow = Instance.new("Frame")
+cfgRow.Size = UDim2.new(1, -6, 0, 36)
+cfgRow.BackgroundColor3 = ROW_BG
+cfgRow.BackgroundTransparency = 0.35
+cfgRow.BorderSizePixel = 0
+cfgRow.LayoutOrder = #ui.autoPage:GetChildren()
+cfgRow.Parent = ui.autoPage
+Instance.new("UICorner", cfgRow).CornerRadius = UDim.new(0, 6)
+F.box = function(text, labelX, labelW, boxX, get, set)
+local lbl = Instance.new("TextLabel")
+lbl.BackgroundTransparency = 1
+lbl.Position = UDim2.fromOffset(labelX, 0)
+lbl.Size = UDim2.fromOffset(labelW, 36)
+lbl.Font = Enum.Font.Gotham
+lbl.TextSize = 11
+lbl.TextColor3 = GREY
+lbl.TextXAlignment = Enum.TextXAlignment.Left
+lbl.Text = text
+lbl.Parent = cfgRow
+local box = Instance.new("TextBox")
+box.AnchorPoint = Vector2.new(0, 0.5)
+box.Position = UDim2.new(0, boxX, 0.5, 0)
+box.Size = UDim2.fromOffset(56, 22)
+box.BackgroundColor3 = BOX_BG
+box.BorderSizePixel = 0
+box.Font = Enum.Font.GothamBold
+box.TextSize = 12
+box.TextColor3 = WHITE
+box.PlaceholderColor3 = GREY
+box.ClearTextOnFocus = false
+box.Text = tostring(get())
+box.Parent = cfgRow
+Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
+stroke(box, 0.85)
+bind(box.FocusLost, function()
+local n = tonumber(box.Text)
+if n then set(n) end
+box.Text = tostring(get())
+end)
+end
+F.box("Gens", 10, 56, 68, function() return F.commons end, function(n)
+F.commons = math.clamp(math.floor(n), 1, 100000)
+saved.farmCommons = F.commons
+save()
+end)
+F.box("Collect (s)", 140, 62, 204, function() return F.collect end, function(n)
+F.collect = math.clamp(n, 0, 3600)
+saved.farmWait = F.collect
+saved.farmWaitV = 2
+save()
+end)
+F.row = Instance.new("Frame")
+F.row.Size = UDim2.new(1, -6, 0, 64)
+F.row.BackgroundColor3 = ROW_BG
+F.row.BackgroundTransparency = 0.35
+F.row.BorderSizePixel = 0
+F.row.LayoutOrder = #ui.autoPage:GetChildren()
+F.row.Parent = ui.autoPage
+Instance.new("UICorner", F.row).CornerRadius = UDim.new(0, 6)
+ui.farmStatus = Instance.new("TextLabel")
+ui.farmStatus.BackgroundTransparency = 1
+ui.farmStatus.Position = UDim2.fromOffset(10, 5)
+ui.farmStatus.Size = UDim2.new(1, -20, 0, 16)
+ui.farmStatus.Font = Enum.Font.Gotham
+ui.farmStatus.TextSize = 11
+ui.farmStatus.TextColor3 = GREY
+ui.farmStatus.TextXAlignment = Enum.TextXAlignment.Left
+ui.farmStatus.TextTruncate = Enum.TextTruncate.AtEnd
+ui.farmStatus.Text = IDLE_TEXT
+ui.farmStatus.Parent = F.row
+ui.collectBtn = panelButton(F.row, "Collect", UDim2.fromOffset(6, 26), UDim2.new(0.5, -9, 0, 32))
+bind(ui.collectBtn.MouseButton1Click, function()
+if F.mode == "collect" then F.stop() else F.start("collect") end
+end)
+bind(panelButton(F.row, "Build", UDim2.new(0.5, 3, 0, 26), UDim2.new(0.5, -9, 0, 32)).MouseButton1Click, function()
+F.start("build")
+end)
+ui.farmFrames = { F.genFrame, F.genList, cfgRow, F.row }
+end)
+local prestigeRow = ui.addToggle(specialPage, "Auto Prestige", "Presses prestige when you can afford it", function(v)
+state.prestige = v
+end, "prestige")
+local lpRows = {}
+ui.run(function()
+local lpOn = { _t = {}, _s = {}, _k = {}, _l = {} }
+local GROUPS = {
+{ frame = "LevelFrame", cur = "LP", prefix = "lp_", title = "Level Upgrades (LP)", first = "Juggernaut",
+countName = "LPCount",
+names = { "Juggernaut", "Raider", "Mechanic", "Magnet", "SuperBeacon" },
+labels = { SuperBeacon = "Super Beacon" } },
+{ frame = "PrestigeFrame", cur = "PP", prefix = "pp_", title = "Prestige Upgrades (PP)", first = "Duplicator",
+names = { "Duplicator", "HyperMagnet", "JuggernautPlus", "RaiderPlus", "Specialist", "Tycoonist" },
+labels = { HyperMagnet = "Hyper Magnet", JuggernautPlus = "Juggernaut Plus", RaiderPlus = "Raider Plus" } },
+}
+local function lpWait()
+if CONFIG.LpDelay > 0 then
+task.wait(CONFIG.LpDelay)
+else
+RunService.Heartbeat:Wait()
+end
+end
+local function getList(g)
+if g.cache and g.cache.Parent then return g.cache end
+local pg = lp:FindFirstChildOfClass("PlayerGui")
+if not pg then return nil end
+for _, d in ipairs(pg:GetDescendants()) do
+if d.Name == g.frame then
+local sf = d:FindFirstChild("ScrollingFrame")
+if sf and sf:FindFirstChild(g.first) then
+g.cache = sf
+return sf
+end
+end
+end
+end
+local function parseCur(text, cur)
+local num, suf = tostring(text):upper():match("([%d%.,]+)%s*(%a*)%s*" .. cur)
+if not num then return nil end
+local mult = SUFFIX[suf:lower()]
+local n = tonumber((num:gsub(",", "")))
+if not mult or not n then return nil end
+return n * mult
+end
+local function parseAmount(text)
+local num, suf = tostring(text):lower():gsub(",", ""):match("^%s*([%d%.]+)%s*(%a*)%s*$")
+if not num then return nil end
+local mult = SUFFIX[suf]
+local n = tonumber(num)
+if not mult or not n then return nil end
+return math.max(0, n * mult)
+end
+local function readCount(g, list)
+local lbl = g.lbl
+if not (lbl and lbl.Parent) then
+lbl = nil
+local root = list and list.Parent
+if root then
+for _, d in ipairs(root:GetDescendants()) do
+if d:IsA("TextLabel") and not d:IsDescendantOf(list) then
+if (g.countName and d.Name == g.countName) or (not g.countName and d.Text:lower():find("have", 1, true)) then
+if parseCur(d.Text, g.cur) then lbl = d break end
+end
+end
+end
+end
+if not lbl and g.countName then
+local pg = lp:FindFirstChildOfClass("PlayerGui")
+for _, d in ipairs(pg and pg:GetDescendants() or {}) do
+if d.Name == g.countName and d:IsA("TextLabel") then lbl = d break end
+end
+end
+g.lbl = lbl
+end
+return lbl and parseCur(lbl.Text, g.cur) or nil
+end
+local function parseLevel(text)
+local cur, max = tostring(text):match("[Ll]vl:?%s*([%d,]+)%s*/?%s*([%d,]*)")
+cur = cur and tonumber((cur:gsub(",", "")))
+max = max and max ~= "" and tonumber((max:gsub(",", ""))) or nil
+return cur, max
+end
+local function lpStop(name, msg, kind)
+lpOn[name] = false
+local r = lpRows[name]
+if r then
+r.set(false)
+r.sub.Text = msg
+end
+saved.toggles[lpOn._k[name]] = false
+save()
+notify("Auto Buy " .. lpOn._l[name], msg, kind or "info")
+end
+for _, g in ipairs(GROUPS) do
+ui.addNote(statsPage, g.title)
+for _, name in ipairs(g.names) do
+local label = g.labels[name] or name
+local idle = "Spends " .. g.cur .. " on " .. label
+lpOn._k[name] = g.prefix .. name
+lpOn._l[name] = label
+lpOn._t[name] = math.max(0, tonumber(saved.lpAmounts[name]) or 0)
+lpOn._s[name] = 0
+local row = ui.addToggle(statsPage, "Auto Buy " .. label, idle, function(v)
+lpOn[name] = v
+lpOn._s[name] = 0
+local r = lpRows[name]
+if r then r.sub.Text = v and "Enabled" or idle end
+end, g.prefix .. name)
+lpRows[name] = row
+local okBox, errBox = pcall(function()
+row.label.Size = UDim2.new(1, -120, 0, 16)
+row.sub.Size = UDim2.new(1, -120, 0, 14)
+local box = Instance.new("TextBox")
+box.AnchorPoint = Vector2.new(1, 0.5)
+box.Position = UDim2.new(1, -56, 0.5, 0)
+box.Size = UDim2.fromOffset(44, 22)
+box.BackgroundColor3 = BOX_BG
+box.BorderSizePixel = 0
+box.Font = Enum.Font.GothamBold
+box.TextSize = 12
+box.TextColor3 = WHITE
+box.PlaceholderText = g.cur
+box.PlaceholderColor3 = GREY
+box.ClearTextOnFocus = false
+box.Text = lpOn._t[name] > 0 and tostring(lpOn._t[name]) or ""
+box.Parent = row.row
+Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
+stroke(box, 0.85)
+bind(box.FocusLost, function()
+local n = parseAmount(box.Text)
+if box.Text:match("^%s*$") then n = 0 end
+if n then
+lpOn._t[name] = math.floor(n)
+lpOn._s[name] = 0
+saved.lpAmounts[name] = lpOn._t[name]
+save()
+end
+box.Text = lpOn._t[name] > 0 and tostring(lpOn._t[name]) or ""
+end)
+end)
+if not okBox then warn("[Albanians] textbox failed for " .. name .. ": " .. tostring(errBox)) end
+end
+end
+task.spawn(function()
+while alive do
+local any = false
+for _, g in ipairs(GROUPS) do
+for _, n in ipairs(g.names) do
+if lpOn[n] then any = true end
+end
+end
+if not any then
+task.wait(0.3)
+else
+local missing = false
+for _, g in ipairs(GROUPS) do
+local active = false
+for _, n in ipairs(g.names) do
+if lpOn[n] then active = true break end
+end
+if active then
+local list = getList(g)
+if not list then
+missing = true
+for _, n in ipairs(g.names) do
+if lpOn[n] and lpRows[n] then lpRows[n].sub.Text = "Upgrades UI not found" end
+end
+else
+local have = readCount(g, list)
+for _, name in ipairs(g.names) do
+local row = lpRows[name]
+if alive and lpOn[name] and row then
+local target = lpOn._t[name]
+local fr = list:FindFirstChild(name)
+local btn = fr and fr:FindFirstChild("Purchase")
+local title = fr and fr:FindFirstChild("Title")
+local titleText = (title and title:IsA("TextLabel")) and title.Text or ""
+if not (btn and btn:IsA("GuiButton")) then
+row.sub.Text = "Not found"
+else
+local btnText = btn:IsA("TextButton") and btn.Text or ""
+local cur, max = parseLevel(titleText)
+local cost = parseCur(btnText, g.cur)
+if (cur and max and cur >= max) or btnText:lower():find("max", 1, true) then
+row.sub.Text = max and ("Maxed (%d/%d)"):format(cur or max, max) or "Maxed"
+elseif target > 0 and lpOn._s[name] >= target then
+lpStop(name, ("Spent %s/%s %s"):format(tostring(lpOn._s[name]), tostring(target), g.cur), "ok")
+elseif target > 0 and cost and lpOn._s[name] + cost > target then
+lpStop(name, ("Spent %s/%s %s (next costs %s)"):format(
+tostring(lpOn._s[name]), tostring(target), g.cur, tostring(cost)), "ok")
+elseif cost and have and have < cost then
+row.sub.Text = ("Need %s %s"):format(tostring(cost), g.cur)
+elseif target > 0 and not cost then
+row.sub.Text = "Can't read cost"
+else
+local fired = press(btn)
+if not fired then pcall(clickButton, btn) end
+if cost then
+lpOn._s[name] += cost
+if have then have -= cost end
+end
+if target > 0 then
+row.sub.Text = ("%s/%s %s spent"):format(tostring(lpOn._s[name]), tostring(target), g.cur)
+else
+row.sub.Text = cur and (max and ("Lvl %d/%d"):format(cur, max) or ("Lvl %d"):format(cur)) or "Buying..."
+end
+end
+end
+end
+end
+end
+end
+end
+if missing then task.wait(1) else lpWait() end
+end
+end
+end)
+end)
+local rubiesRow
+ui.run(function()
+local rubyTarget = math.max(1, math.floor(tonumber(saved.rubyCount) or 1))
+local rubyBought, rubyFails = 0, 0
+local RUBY_IDLE = "Needs 2x multiplier"
+local function getRubyBtn()
+local pg = lp:FindFirstChildOfClass("PlayerGui")
+local sg = pg and pg:FindFirstChild("ScreenGui")
+local sf = sg and sg:FindFirstChild("SpecialFrame")
+local rf = sf and sf:FindFirstChild("RubyFrame")
+local b = rf and rf:FindFirstChild("Buy")
+if b and b:IsA("GuiButton") then return b, rf end
+end
+local function getMultiplier()
+local data = lp:FindFirstChild("Data")
+local m = data and data:FindFirstChild("Multiplier")
+return m and m:IsA("ValueBase") and tonumber(m.Value) or nil
+end
+local function readRubies(rf)
+if not rf then return nil end
+for _, d in ipairs(rf:GetDescendants()) do
+if d:IsA("TextLabel") then
+local n = d.Text:match("[Rr]ubies:%s*([%d,]+)")
+if n then return tonumber((n:gsub(",", ""))) end
+end
+end
+end
+rubiesRow = ui.addToggle(specialPage, "Auto Buy Rubies", RUBY_IDLE, function(v)
+state.rubies = v
+rubyBought, rubyFails = 0, 0
+if rubiesRow then rubiesRow.sub.Text = v and "Enabled" or RUBY_IDLE end
+end, "rubies")
+ui.run(function()
+rubiesRow.label.Size = UDim2.new(1, -120, 0, 16)
+rubiesRow.sub.Size = UDim2.new(1, -120, 0, 14)
+local box = Instance.new("TextBox")
+box.AnchorPoint = Vector2.new(1, 0.5)
+box.Position = UDim2.new(1, -56, 0.5, 0)
+box.Size = UDim2.fromOffset(44, 22)
+box.BackgroundColor3 = BOX_BG
+box.BorderSizePixel = 0
+box.Font = Enum.Font.GothamBold
+box.TextSize = 12
+box.TextColor3 = WHITE
+box.PlaceholderText = "amount"
+box.PlaceholderColor3 = GREY
+box.ClearTextOnFocus = false
+box.Text = tostring(rubyTarget)
+box.Parent = rubiesRow.row
+Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
+stroke(box, 0.85)
+bind(box.FocusLost, function()
+local n = tonumber(box.Text)
+if n then
+rubyTarget = math.max(1, math.floor(n))
+saved.rubyCount = rubyTarget
+save()
+end
+box.Text = tostring(rubyTarget)
+end)
+end)
+local function stopRubies(msg, kind)
+state.rubies = false
+rubiesRow.set(false)
+saved.toggles.rubies = false
+save()
+rubiesRow.sub.Text = msg
+notify("Auto Buy Rubies", msg, kind or "info")
+end
+task.spawn(function()
+while alive do
+if not state.rubies then
+task.wait(0.3)
+else
+local mult = getMultiplier()
+if not mult or mult < 2 then
+rubiesRow.sub.Text = mult and ("Need 2x (you have %.2fx)"):format(mult) or "Multiplier not found"
+task.wait(1)
+elseif rubyBought >= rubyTarget then
+stopRubies(("Bought %d rubies"):format(rubyBought), "ok")
+else
+local btn, rf = getRubyBtn()
+if not btn then
+rubiesRow.sub.Text = "Ruby button not found"
+task.wait(1)
+else
+local before = readRubies(rf)
+press(btn)
+task.wait(0.4)
+local after = readRubies(rf)
+if before and after then
+if after > before then
+rubyBought += after - before
+rubyFails = 0
+else
+rubyFails += 1
+end
+else
+rubyBought += 1 -- label unreadable, count the click
+end
+rubiesRow.sub.Text = ("Bought %d/%d"):format(math.min(rubyBought, rubyTarget), rubyTarget)
+if rubyFails >= 5 then
+stopRubies("Can't afford a ruby", "error")
+end
+end
+end
+end
+end
+end)
+end)
+ui.run(function()
+local uiPct = math.floor(ui.scaleValue * 100 + 0.5)
+local row = Instance.new("Frame")
+row.Size = UDim2.new(1, -6, 0, 44)
+row.BackgroundColor3 = ROW_BG
+row.BackgroundTransparency = 0.35
+row.BorderSizePixel = 0
+row.LayoutOrder = #miscPage:GetChildren()
+row.Parent = miscPage
+Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+panelText(row, "UI Size", 13, UDim2.fromOffset(10, 6), UDim2.new(1, -130, 0, 16), WHITE, true)
+panelText(row, "Menu + panels, 50%-100%", 11, UDim2.fromOffset(10, 23), UDim2.new(1, -130, 0, 14), GREY, false)
+local minus = panelButton(row, "-", UDim2.new(1, -112, 0.5, -13), UDim2.fromOffset(26, 26))
+local pct = Instance.new("TextLabel")
+pct.BackgroundTransparency = 1
+pct.Position = UDim2.new(1, -84, 0.5, -10)
+pct.Size = UDim2.fromOffset(44, 20)
+pct.Font = Enum.Font.GothamBold
+pct.TextSize = 12
+pct.TextColor3 = WHITE
+pct.Text = uiPct .. "%"
+pct.Parent = row
+local plus = panelButton(row, "+", UDim2.new(1, -36, 0.5, -13), UDim2.fromOffset(26, 26))
+local function apply(p)
+uiPct = math.clamp(p, CONFIG.ScaleMin, CONFIG.ScaleMax)
+ui.scaleValue = uiPct / 100
+pct.Text = uiPct .. "%"
+for _, s in ipairs(ui.scales) do
+if s.Parent then s.Scale = ui.scaleValue end
+end
+saved.uiPct = uiPct
+save()
+end
+bind(minus.MouseButton1Click, function() apply(uiPct - CONFIG.ScaleStep) end)
+bind(plus.MouseButton1Click, function() apply(uiPct + CONFIG.ScaleStep) end)
+end)
+ui.run(function()
+local row = Instance.new("Frame")
+row.Size = UDim2.new(1, -6, 0, 44)
+row.BackgroundColor3 = ROW_BG
+row.BackgroundTransparency = 0.35
+row.BorderSizePixel = 0
+row.LayoutOrder = #miscPage:GetChildren()
+row.Parent = miscPage
+Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+panelText(row, "Reset UI Pos", 13, UDim2.fromOffset(10, 6), UDim2.new(1, -110, 0, 16), WHITE, true)
+panelText(row, "Menu, panels and buttons", 11, UDim2.fromOffset(10, 23), UDim2.new(1, -110, 0, 14), GREY, false)
+local btn = panelButton(row, "Reset", UDim2.new(1, -78, 0.5, -13), UDim2.fromOffset(68, 26))
+bind(btn.MouseButton1Click, function()
+ui.resetWindow()
+ui.resetLauncher()
+for _, p in ipairs({ actionsPanel, playersPanel, gensPanel, tpPanel }) do
+if p.frame then p.frame.Position = p.defaultPos end
+end
+for k in pairs(saved.pos) do saved.pos[k] = nil end
+save()
+btn.Text = "Done"
+task.delay(1.2, function() if btn.Parent then btn.Text = "Reset" end end)
+end)
+end)
+local walkRow = ui.addToggle(ui.autoPage, "Auto Walk to Stars", "Walks to the nearest star", function(v)
+ui.starsWanted = v
+state.walk = v and not ui.starsHold
+if not v then releaseAll() end
+end, "walk")
+-- AUTO KILL BOSSES (Misc tab). Pathfinds to the nearest boss in Workspace.Bosses, equips the sword and swings.
+-- Pauses Auto Walk to Stars and Auto Bags while fighting (they resume after), and never moves you while
+-- Auto Farm / Collect is walking, placing or building (only during their waiting countdown).
+ui.setupBosses = function()
+local BOSS = { Repath = 0.75, Direct = 30, SwingExtra = 8, Scan = 0.5, StuckTime = 2.5, ResetMin = 60, ResetMargin = 30, ResetCooldown = 15 }
+local IDLE = "Pathfinds to bosses, equips sword, swings"
+local row
+local sizes = setmetatable({}, { __mode = "k" })
+local function bossPart(m)
+if m:IsA("BasePart") then return m end
+if not m:IsA("Model") then return nil end
+return m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChild("Head") or m:FindFirstChildWhichIsA("BasePart", true)
+end
+local function bossAlive(m)
+if not m.Parent then return false end
+local hum = m:FindFirstChildOfClass("Humanoid")
+if hum and hum.Health <= 0 then return false end
+local p = bossPart(m)
+return p ~= nil and p.Parent ~= nil
+end
+local function bossRadius(m)
+if sizes[m] then return sizes[m] end
+local r = 2
+if m:IsA("Model") then
+local ok, sz = pcall(function() return m:GetExtentsSize() end)
+if ok and sz then r = math.max(sz.X, sz.Z) / 2 end
+elseif m:IsA("BasePart") then
+r = math.max(m.Size.X, m.Size.Z) / 2
+end
+sizes[m] = r
+return r
+end
+local function findBoss(hrp)
+local folder = Workspace:FindFirstChild("Bosses")
+if not folder then return nil end
+local best, bestD
+for _, m in ipairs(folder:GetChildren()) do
+if bossAlive(m) then
+local d = (bossPart(m).Position - hrp.Position).Magnitude
+if not bestD or d < bestD then best, bestD = m, d end
+end
+end
+return best
+end
+local function allowed()
+if not (alive and state.bosses) then return false end
+if ui.farmActive and ui.farmActive() and not ui.farmIdle then return false end
+if ui.sunBusy then return false end -- the sun comes first
+return true
+end
+local function status(t)
+if row and row.sub.Text ~= t then row.sub.Text = t end
+end
+local function pathTo(hrp, char, boss, pos)
+local params = RaycastParams.new()
+params.FilterType = Enum.RaycastFilterType.Exclude
+params.FilterDescendantsInstances = { char, boss }
+local hit = Workspace:Raycast(pos + Vector3.new(0, 2, 0), Vector3.new(0, -300, 0), params)
+local goal = hit and (hit.Position + Vector3.new(0, 3, 0)) or pos
+local path = PathfindingService:CreatePath(AGENT)
+local ok = pcall(function() path:ComputeAsync(hrp.Position, goal) end)
+if ok and path.Status == Enum.PathStatus.Success then
+local wps = path:GetWaypoints()
+if #wps >= 2 then return wps end
+end
+return nil
+end
+local lastBossReset = 0
+-- boss is nearer the spawn than we are: dying drops us at spawn, right next to it
+local function shouldReset(myPos, bossPos)
+if os.clock() - lastBossReset < BOSS.ResetCooldown then return false end
+local mine = (bossPos - myPos).Magnitude
+local fromSpawn = (bossPos - CONFIG.SpawnPos).Magnitude
+return mine > BOSS.ResetMin and fromSpawn + BOSS.ResetMargin < mine
+end
+local function resetForBoss()
+lastBossReset = os.clock()
+status("Resetting, boss is closer to spawn")
+releaseAll()
+local old, _, hum = getChar()
+if hum then pcall(function() hum.Health = 0 end) end
+local t0 = os.clock()
+repeat
+task.wait(0.2)
+local c = lp.Character
+until not (alive and state.bosses) or (c and c ~= old and c:FindFirstChild("HumanoidRootPart")) or os.clock() - t0 > 15
+task.wait(0.5)
+end
+local function fight(boss)
+ui.bossBusy = true
+releaseAll()
+local char0 = lp.Character
+local prevTool, hadSword
+if char0 then
+for _, t in ipairs(char0:GetChildren()) do
+if t:IsA("Tool") then
+if t.Name == CONFIG.SwordName or t.Name:lower():find("sword", 1, true) then hadSword = true else prevTool = t end
+break
+end
+end
+end
+local wps, idx, lastPath = nil, 2, 0
+local lastPos, lastMove, jumped = nil, os.clock(), false
+local needReset = false
+local name = boss.Name
+while allowed() and bossAlive(boss) do
+local char, hrp, hum = getChar()
+if not hrp or char ~= char0 then break end -- died or respawned: re-acquire next loop
+local bp = bossPart(boss).Position
+local to = bp - hrp.Position
+local flat = Vector3.new(to.X, 0, to.Z)
+local dist = flat.Magnitude
+local reach = bossRadius(boss) + 3
+local sword = findTool(CONFIG.SwordName, "sword")
+if sword and sword.Parent ~= char then
+pcall(function() hum:EquipTool(sword) end)
+end
+if sword and sword.Parent == char and dist <= reach + BOSS.SwingExtra then
+pcall(function() sword:Activate() end)
+end
+if dist <= reach then
+-- in range: circle round to the boss's back, then stay there and keep facing it
+wps = nil
+local look = bossPart(boss).CFrame.LookVector
+local behind = Vector3.new(-look.X, 0, -look.Z)
+if behind.Magnitude < 0.05 then behind = flat.Magnitude > 0.1 and flat.Unit or Vector3.new(0, 0, 1) end
+behind = behind.Unit
+local rel = Vector3.new(-to.X, 0, -to.Z) -- boss -> me
+local u = rel.Magnitude > 0.1 and rel.Unit or behind
+local R = bossRadius(boss) + 1.5
+local ang = math.atan2(u.X * behind.Z - u.Z * behind.X, u:Dot(behind))
+local dir = behind
+if math.abs(ang) > 0.25 then -- not behind yet: step round the boss (never through it)
+local step = (ang > 0 and 1 or -1) * math.min(math.abs(ang), 0.6)
+local c, sn = math.cos(step), math.sin(step)
+dir = Vector3.new(u.X * c - u.Z * sn, 0, u.X * sn + u.Z * c)
+end
+local goal = Vector3.new(bp.X + dir.X * R, hrp.Position.Y, bp.Z + dir.Z * R)
+local mv = goal - hrp.Position
+if mv.Magnitude > 1.2 then pressDirection(mv.Unit) else releaseAll() end
+if dist > 0.1 then
+pcall(function() hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + flat.Unit) end)
+end
+lastPos, lastMove = nil, os.clock()
+status(math.abs(ang) <= 0.25 and ("Behind " .. name) or ("Circling " .. name))
+else
+if shouldReset(hrp.Position, bp) then needReset = true break end
+if dist <= BOSS.Direct + reach and math.abs(to.Y) < 8 then
+wps = nil
+pressDirection(flat.Unit)
+else
+if not wps or os.clock() - lastPath > BOSS.Repath then
+lastPath = os.clock()
+wps, idx, jumped = pathTo(hrp, char, boss, bp), 2, false
+if not (allowed() and bossAlive(boss)) then break end
+hrp = select(2, getChar())
+if not hrp then break end
+end
+local wp = wps and wps[idx]
+if wp then
+local wt = wp.Position - hrp.Position
+local wf = Vector3.new(wt.X, 0, wt.Z)
+if wf.Magnitude <= CONFIG.WaypointDist then
+idx += 1
+jumped = false
+else
+if wp.Action == Enum.PathWaypointAction.Jump and not jumped then
+jumped = true
+tapJump()
+end
+pressDirection(wf.Unit)
+end
+else
+pressDirection(flat.Unit) -- no path: head straight for it
+end
+end
+local pos = hrp.Position
+if not lastPos or (pos - lastPos).Magnitude > 1 then
+lastPos, lastMove = pos, os.clock()
+else
+local idle = os.clock() - lastMove
+if idle > CONFIG.JumpStuck and not jumped then
+jumped = true
+tapJump()
+end
+if idle > BOSS.StuckTime then
+lastPath, lastPos, lastMove, jumped = 0, nil, os.clock(), false -- force a new path
+end
+end
+status(string.format("Walking to %s, %.0f studs", name, math.max(0, dist - reach)))
+end
+RunService.Heartbeat:Wait()
+end
+releaseAll()
+-- give back what you were holding before the fight
+local char, _, hum = getChar()
+if hum and char == char0 and not hadSword then
+if prevTool and prevTool.Parent then
+pcall(function() hum:EquipTool(prevTool) end)
+else
+pcall(function() hum:UnequipTools() end)
+end
+end
+ui.bossBusy = false
+if not bossAlive(boss) and state.bosses then
+pcall(notify, "Auto Kill Bosses", name .. " defeated", "ok")
+end
+return needReset and "reset" or nil
+end
+row = ui.addToggle(ui.autoPage, "Auto Kill Bosses", IDLE, function(v)
+state.bosses = v
+if not v then status(IDLE) end
+end, "bosses")
+ui.bossRow = row
+task.spawn(function()
+while alive do
+local boss
+if state.bosses then
+local _, hrp = getChar()
+if ui.sunBusy then
+status("Paused, collecting the sun")
+elseif not allowed() then
+status("Paused while Auto Farm works")
+elseif not hrp then
+status("Waiting to respawn")
+else
+boss = findBoss(hrp)
+if not boss then status("Waiting for a boss") end
+end
+end
+if boss then
+local ok, err = pcall(fight, boss)
+if ok and err == "reset" then
+pcall(resetForBoss)
+elseif not ok then
+warn("[Albanians] bosses", err)
+releaseAll()
+ui.bossBusy = false
+task.wait(1)
+end
+else
+ui.bossBusy = false
+task.wait(BOSS.Scan)
+end
+end
+ui.bossBusy = false
+end)
+end
+ui.setupBosses()
+-- AUTO COLLECT SUN (Misc tab). Walks to Workspace.OtherStuff.SUN and touches it.
+-- Priority: Auto Farm / Collect > Sun > Bosses > Stars. Never runs while Auto Farm, Collect or Build is on.
+ui.setupSun = function()
+local SUN = { Name = "SUN", Repath = 1.5, StuckTime = 2.5, Scan = 0.5, GiveUp = 6, Cooldown = 10, WalkTimeout = 45 }
+local IDLE = "Walks to the sun and collects it"
+local row
+local skip = setmetatable({}, { __mode = "k" })
+local function findSun()
+local root = Workspace:FindFirstChild("OtherStuff")
+local s = root and root:FindFirstChild(SUN.Name)
+if not s then
+for _, d in ipairs((root or Workspace):GetDescendants()) do
+if d.Name == SUN.Name and (d:IsA("BasePart") or d:IsA("Model")) then s = d break end
+end
+end
+local part = s and getPart(s)
+if not part or not part.Parent then return nil end
+return s, part
+end
+local function allowed()
+if not (alive and state.sun) then return false end
+if ui.farmActive and ui.farmActive() and not ui.farmIdle then return false end -- farm countdown = free to move
+return true
+end
+local function status(t)
+if row and row.sub.Text ~= t then row.sub.Text = t end
+end
+local function touch(hrp, part)
+if firetouchinterest then
+pcall(function()
+firetouchinterest(hrp, part, 0)
+task.wait()
+firetouchinterest(hrp, part, 1)
+end)
+return
+end
+-- no firetouchinterest: hop into the sun for a moment, then go back
+local char = hrp.Parent
+local back = hrp.CFrame
+pcall(function()
+hrp.AssemblyLinearVelocity = Vector3.zero
+char:PivotTo(CFrame.new(part.Position) * (back - back.Position))
+end)
+task.wait(0.25)
+pcall(function()
+if hrp.Parent then
+hrp.AssemblyLinearVelocity = Vector3.zero
+char:PivotTo(back)
+end
+end)
+end
+local function pathTo(hrp, char, sun, part)
+local params = RaycastParams.new()
+params.FilterType = Enum.RaycastFilterType.Exclude
+params.FilterDescendantsInstances = { char, sun }
+local hit = Workspace:Raycast(part.Position, Vector3.new(0, -500, 0), params)
+local goal = hit and (hit.Position + Vector3.new(0, 3, 0)) or part.Position
+local path = PathfindingService:CreatePath(AGENT)
+local ok = pcall(function() path:ComputeAsync(hrp.Position, goal) end)
+if ok and path.Status == Enum.PathStatus.Success then
+local wps = path:GetWaypoints()
+if #wps >= 2 then return wps end
+end
+return nil
+end
+local function collect(sun, part)
+ui.sunBusy = true
+releaseAll()
+local char0 = lp.Character
+local wps, idx, lastPath = nil, 2, 0
+local lastPos, lastMove, jumped = nil, os.clock(), false
+local started, touchedAt = os.clock(), nil
+while allowed() and sun.Parent and part.Parent do
+local char, hrp = getChar()
+if not hrp or char ~= char0 then break end
+local to = part.Position - hrp.Position
+local flat = Vector3.new(to.X, 0, to.Z)
+local dist = flat.Magnitude
+local radius = math.max(part.Size.X, part.Size.Z) / 2
+if dist <= radius + 2 then
+releaseAll()
+if not touchedAt then
+touchedAt = os.clock()
+status("Touching the sun")
+touch(hrp, part)
+elseif os.clock() - touchedAt > 1.5 then
+touchedAt = nil -- still there, touch again
+end
+if os.clock() - started > SUN.GiveUp then started, wps, touchedAt = os.clock(), nil, nil end -- not collected yet: start over
+else
+if os.clock() - started > SUN.WalkTimeout then
+if firetouchinterest then touch(hrp, part) end
+started, wps, lastPos, lastMove, jumped = os.clock(), nil, nil, os.clock(), false -- start the walk over
+end
+if not wps or os.clock() - lastPath > SUN.Repath then
+lastPath = os.clock()
+wps, idx, jumped = pathTo(hrp, char, sun, part), 2, false
+if not (allowed() and sun.Parent) then break end
+hrp = select(2, getChar())
+if not hrp then break end
+end
+local wp = wps and wps[idx]
+if wp then
+local wt = wp.Position - hrp.Position
+local wf = Vector3.new(wt.X, 0, wt.Z)
+if wf.Magnitude <= CONFIG.WaypointDist then
+idx += 1
+jumped = false
+else
+if wp.Action == Enum.PathWaypointAction.Jump and not jumped then
+jumped = true
+tapJump()
+end
+pressDirection(wf.Unit)
+end
+else
+pressDirection(flat.Unit)
+end
+local pos = hrp.Position
+if not lastPos or (pos - lastPos).Magnitude > 1 then
+lastPos, lastMove = pos, os.clock()
+else
+local idle = os.clock() - lastMove
+if idle > CONFIG.JumpStuck and not jumped then
+jumped = true
+tapJump()
+end
+if idle > SUN.StuckTime then
+lastPath, lastPos, lastMove, jumped = 0, nil, os.clock(), false
+end
+end
+status(string.format("Walking to the sun, %.0f studs", math.max(0, dist - radius)))
+end
+RunService.Heartbeat:Wait()
+end
+releaseAll()
+ui.sunBusy = false
+if not sun.Parent or not part.Parent then
+if state.sun then pcall(notify, "Auto Collect Sun", "Sun collected", "ok") end
+elseif state.sun then
+status("Interrupted, restarting the sun")
+end
+end
+row = ui.addToggle(ui.autoPage, "Auto Collect Sun", IDLE, function(v)
+state.sun = v
+if not v then status(IDLE) end
+end, "sun")
+ui.sunRow = row
+task.spawn(function()
+while alive do
+local sun, part
+if state.sun then
+local _, hrp = getChar()
+if not allowed() then
+status("Paused while Auto Farm works")
+elseif not hrp then
+status("Waiting to respawn")
+else
+sun, part = findSun()
+if not sun then status("Waiting for the sun") end
+end
+end
+if sun then
+local ok, err = pcall(collect, sun, part)
+if ok then
+task.wait(0.1)
+else
+warn("[Albanians] sun", err)
+releaseAll()
+ui.sunBusy = false
+task.wait(1)
+end
+else
+ui.sunBusy = false
+task.wait(SUN.Scan)
+end
+end
+ui.sunBusy = false
+end)
+end
+ui.setupSun()
+-- AUTO COLLECT MULTI (Auto tab). Walks to Workspace.OtherStuff.MultiCoin and touches it, but only if
+-- MultiCoin.Info.Player is blank (first priority) or your own name (the ones you dropped, second priority).
+-- Another player's name = skip it.
+-- Priority: Auto Farm / Collect > Sun > Bosses > Multi > Stars. Yields to bosses and the sun, and the
+-- star walker waits while a multi is being collected, so a multi appearing mid star run is taken first.
+ui.setupMulti = function()
+local MULTI = { Name = "MultiCoin", Repath = 1.5, StuckTime = 2.5, Scan = 0.4, GiveUp = 6, Cooldown = 10, WalkTimeout = 45 }
+local IDLE = "Takes free multis first, then the ones you dropped"
+local row
+local skip = setmetatable({}, { __mode = "k" })
+local function owner(m)
+local info = m:FindFirstChild("Info")
+local pv = info and info:FindFirstChild("Player")
+if pv and pv:IsA("StringValue") then return pv.Value end
+if pv and pv:IsA("ObjectValue") then return pv.Value and pv.Value.Name or "" end
+return ""
+end
+local function isMine(v)
+v = tostring(v or ""):lower()
+if v == "" then return false end
+local n, d = lp.Name:lower(), lp.DisplayName:lower()
+return v == n or v == d or v == tostring(lp.UserId) or v:find(n, 1, true) ~= nil or v:find(d, 1, true) ~= nil
+end
+-- every MultiCoin anywhere in the workspace (yours may not sit in OtherStuff), tracked as they spawn
+local known = {}
+local function track(d)
+if d.Name == MULTI.Name and (d:IsA("BasePart") or d:IsA("Model")) and not known[d] then
+known[d] = true
+task.defer(function()
+print("[Albanians] multi seen:", d:GetFullName(), "Info.Player = '" .. tostring(owner(d)) .. "'")
+end)
+end
+end
+for _, d in ipairs(Workspace:GetDescendants()) do track(d) end
+bind(Workspace.DescendantAdded, track)
+-- takeable = nobody has claimed it yet
+local function free(m)
+local v = owner(m)
+return v == nil or v:match("^%s*$") ~= nil
+end
+local function mine(m)
+return isMine(owner(m))
+end
+-- blank multis always come first; yours are only taken when no blank one is out
+local function findMulti(hrp, blankOnly)
+local best, bestPart, bestD, bestFree
+for d in pairs(known) do
+if not d.Parent then
+known[d] = nil
+else
+local part = getPart(d)
+if part and part.Parent then
+local f = free(d)
+if f or (not blankOnly and mine(d) and not (skip[d] and skip[d] > os.clock())) then
+local dist = (part.Position - hrp.Position).Magnitude
+if (f and not bestFree) or (f == bestFree and (not bestD or dist < bestD)) then
+best, bestPart, bestD, bestFree = d, part, dist, f
+end
+end
+end
+end
+end
+return best, bestPart
+end
+local function allowed()
+if not (alive and state.multi) then return false end
+if ui.farmActive and ui.farmActive() and not ui.farmIdle then return false end -- farm countdown = free to move
+if ui.bossBusy or ui.sunBusy then return false end -- bosses and the sun come first
+return true
+end
+local function status(t)
+if row and row.sub.Text ~= t then row.sub.Text = t end
+end
+local function touch(hrp, part)
+if firetouchinterest then
+pcall(function()
+firetouchinterest(hrp, part, 0)
+task.wait()
+firetouchinterest(hrp, part, 1)
+end)
+return
+end
+local char = hrp.Parent
+local back = hrp.CFrame
+pcall(function()
+hrp.AssemblyLinearVelocity = Vector3.zero
+char:PivotTo(CFrame.new(part.Position) * (back - back.Position))
+end)
+task.wait(0.25)
+pcall(function()
+if hrp.Parent then
+hrp.AssemblyLinearVelocity = Vector3.zero
+char:PivotTo(back)
+end
+end)
+end
+local function pathTo(hrp, char, m, part)
+local params = RaycastParams.new()
+params.FilterType = Enum.RaycastFilterType.Exclude
+params.FilterDescendantsInstances = { char, m }
+local hit = Workspace:Raycast(part.Position + Vector3.new(0, 2, 0), Vector3.new(0, -300, 0), params)
+local goal = hit and (hit.Position + Vector3.new(0, 3, 0)) or part.Position
+local path = PathfindingService:CreatePath(AGENT)
+local ok = pcall(function() path:ComputeAsync(hrp.Position, goal) end)
+if ok and path.Status == Enum.PathStatus.Success then
+local wps = path:GetWaypoints()
+if #wps >= 2 then return wps end
+end
+return nil
+end
+local function collect(m, part)
+local wasFree = free(m)
+local lastCheck = os.clock()
+ui.multiBusy = true
+releaseAll()
+local char0 = lp.Character
+local wps, idx, lastPath = nil, 2, 0
+local lastPos, lastMove, jumped = nil, os.clock(), false
+local started, touchedAt = os.clock(), nil
+-- keep going only while it still exists and is unclaimed (someone else grabbing it = abort)
+while allowed() and m.Parent and part.Parent and (wasFree and free(m) or (not wasFree and mine(m))) do
+local char, hrp = getChar()
+if not hrp or char ~= char0 then break end
+if not wasFree and os.clock() - lastCheck > 0.5 then -- going for one of mine: a blank one appeared, switch to it
+lastCheck = os.clock()
+if findMulti(hrp, true) then break end
+end
+local to = part.Position - hrp.Position
+local flat = Vector3.new(to.X, 0, to.Z)
+local dist = flat.Magnitude
+local radius = math.max(part.Size.X, part.Size.Z) / 2
+if dist <= radius + 2 then
+releaseAll()
+if not touchedAt then
+touchedAt = os.clock()
+status("Touching the multi")
+touch(hrp, part)
+elseif os.clock() - touchedAt > 1.5 then
+touchedAt = nil
+end
+if os.clock() - started > MULTI.GiveUp then started, wps, touchedAt = os.clock(), nil, nil end -- not collected yet: start over, never give up
+else
+if os.clock() - started > MULTI.WalkTimeout then
+if firetouchinterest then touch(hrp, part) end
+started, wps, lastPos, lastMove, jumped = os.clock(), nil, nil, os.clock(), false -- start the walk over
+end
+if not wps or os.clock() - lastPath > MULTI.Repath then
+lastPath = os.clock()
+wps, idx, jumped = pathTo(hrp, char, m, part), 2, false
+if not (allowed() and m.Parent) then break end
+hrp = select(2, getChar())
+if not hrp then break end
+end
+local wp = wps and wps[idx]
+if wp then
+local wt = wp.Position - hrp.Position
+local wf = Vector3.new(wt.X, 0, wt.Z)
+if wf.Magnitude <= CONFIG.WaypointDist then
+idx += 1
+jumped = false
+else
+if wp.Action == Enum.PathWaypointAction.Jump and not jumped then
+jumped = true
+tapJump()
+end
+pressDirection(wf.Unit)
+end
+else
+pressDirection(flat.Unit)
+end
+local pos = hrp.Position
+if not lastPos or (pos - lastPos).Magnitude > 1 then
+lastPos, lastMove = pos, os.clock()
+else
+local idle = os.clock() - lastMove
+if idle > CONFIG.JumpStuck and not jumped then
+jumped = true
+tapJump()
+end
+if idle > MULTI.StuckTime then
+lastPath, lastPos, lastMove, jumped = 0, nil, os.clock(), false
+end
+end
+status(string.format("Walking to the multi, %.0f studs", math.max(0, dist - radius)))
+end
+RunService.Heartbeat:Wait()
+end
+releaseAll()
+ui.multiBusy = false
+if wasFree and mine(m) then skip[m] = os.clock() + 8 end -- we just claimed it: don't re-target it as one we dropped
+if not m.Parent or not part.Parent or not (wasFree and free(m) or (not wasFree and mine(m))) then
+if state.multi and not m.Parent then pcall(notify, "Auto Collect Multi", "Multi collected", "ok") end
+elseif state.multi then
+status("Interrupted, restarting the multi") -- died / paused: the main loop picks it straight back up
+end
+end
+row = ui.addToggle(ui.autoPage, "Auto Collect Multi", IDLE, function(v)
+state.multi = v
+if not v then status(IDLE) end
+end, "multi")
+ui.multiRow = row
+task.spawn(function()
+while alive do
+local m, part
+if state.multi then
+local _, hrp = getChar()
+if ui.bossBusy then
+status("Paused, killing a boss")
+elseif ui.sunBusy then
+status("Paused, collecting the sun")
+elseif not allowed() then
+status("Paused while Auto Farm works")
+elseif not hrp then
+status("Waiting to respawn")
+else
+m, part = findMulti(hrp)
+if not m then status("Waiting for a multi") end
+end
+end
+if m then
+local ok, err = pcall(collect, m, part)
+if ok then
+task.wait(0.1)
+else
+warn("[Albanians] multi", err)
+releaseAll()
+ui.multiBusy = false
+task.wait(1)
+end
+else
+ui.multiBusy = false
+task.wait(MULTI.Scan)
+end
+end
+ui.multiBusy = false
+end)
+end
+ui.setupMulti()
+local afkOn = false
+local afkRow = ui.addToggle(ui.autoPage, "Anti AFK", ("Taps space every %ds"):format(CONFIG.AfkInterval), function(v)
+afkOn = v
+end, "afk")
+task.spawn(function()
+local last = os.clock()
+while alive do
+if afkOn and okVIM then
+if os.clock() - last >= CONFIG.AfkInterval then
+last = os.clock()
+pcall(function()
+VIM:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+task.wait(0.1)
+VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+end)
+end
+else
+last = os.clock()
+end
+task.wait(1)
+end
+end)
+bagsRow = ui.addToggle(ui.autoPage, "Auto Note Bag", "Note Bag Macro", function(v)
+state.bags = v
+end, "bags")
+local feverRow = ui.addToggle(ui.autoPage, "Auto Buy Fever", "Waiting for fever to end", function(v)
+state.fever = v
+if v then
+setFeverStatus("Enabled")
+task.spawn(function()
+if isFeverOn() == false then runBurst() end
+end)
+else
+setFeverStatus("Waiting for fever to end")
+end
+end, "fever")
+ui.feverSub = feverRow.sub
+ui.setupLargeStar = function()
+local INTERVAL = 36
+local IDLE = "Buys every " .. INTERVAL .. "s"
+local PATH = { "ScreenGui", "CoinShopFrame", "ShopFrame", "Page1", "LargeStarRain", "Buy" }
+local cached
+local row
+local function findButton()
+if cached and cached.Parent then return cached end
+local pg = lp:FindFirstChildOfClass("PlayerGui")
+if not pg then return nil end
+local node = pg
+for _, name in ipairs(PATH) do
+node = node and node:FindFirstChild(name)
+end
+if node and node:IsA("GuiButton") then
+cached = node
+return node
+end
+for _, d in ipairs(pg:GetDescendants()) do
+if d.Name == "Buy" and d:IsA("GuiButton") and d.Parent and d.Parent.Name == "LargeStarRain" then
+cached = d
+return d
+end
+end
+return nil
+end
+row = ui.addToggle(ui.autoPage, "Auto Buy Large Star", IDLE, function(v)
+state.largestar = v
+if row then row.sub.Text = v and "Enabled" or IDLE end
+end, "largestar")
+ui.largeStarRow = row
+task.spawn(function()
+local nextBuy = 0
+while alive do
+if not state.largestar then
+nextBuy = 0
+task.wait(0.3)
+else
+local now = os.clock()
+if now >= nextBuy then
+local btn = findButton()
+if not btn then
+row.sub.Text = "Large Star button not found"
+nextBuy = now + 5
+else
+local fired = press(btn)
+if not fired then pcall(clickButton, btn) end
+row.sub.Text = "Bought, next in " .. INTERVAL .. "s"
+nextBuy = now + INTERVAL
+end
+else
+row.sub.Text = ("Next buy in %ds"):format(math.ceil(nextBuy - now))
+end
+task.wait(0.5)
+end
+end
+end)
+end
+ui.setupLargeStar()
+ui.run(function() -- Auto Rejoin Rewards
+local IDLE = "Clicks Rejoin For Rewards when it shows"
+local cached
+local function findRejoin()
+if cached and cached.Parent then return cached end
+cached = nil
+for _, root in ipairs({ lp:FindFirstChildOfClass("PlayerGui"), Workspace }) do
+if root then
+for _, d in ipairs(root:GetDescendants()) do
+if (d:IsA("TextButton") or d:IsA("TextLabel")) and d.Text:lower():find("rejoin for rewards") then
+local b = d
+while b and not b:IsA("GuiButton") do b = b.Parent end
+if b then cached = b return b end
+end
+end
+end
+end
+return nil
+end
+ui.rejoinRow = ui.addToggle(ui.autoPage, "Auto Rejoin Rewards", IDLE, function(v)
+state.rejoin = v
+if ui.rejoinRow then ui.rejoinRow.sub.Text = v and "Enabled" or IDLE end
+end, "rejoin")
+task.spawn(function()
+local nextScan = 0
+while alive do
+if state.rejoin then
+local btn = cached
+if not (btn and btn.Parent) and os.clock() >= nextScan then
+btn = findRejoin()
+nextScan = os.clock() + 2
+end
+if btn and btn.Parent then
+if not press(btn) then pcall(clickButton, btn) end
+end
+task.wait(0.5)
+else
+task.wait(0.3)
+end
+end
+end)
+end)
+local actionsRow = ui.addToggle(miscPage, "Actions Panel", "Reset, Leave, Rejoin, Freecam", function(v)
+actionsPanel.show(v)
+end, "actions")
+actionsPanel.onHide = function()
+actionsRow.set(false)
+saved.toggles.actions = false
+save()
+end
+local playersRow = ui.addToggle(miscPage, "View Players Panel", "Pick a player to view or trace", function(v)
+playersPanel.show(v)
+end, "players")
+playersPanel.onHide = function()
+playersRow.set(false)
+saved.toggles.players = false
+save()
+end
+local gensRow = ui.addToggle(miscPage, "Primary Gens Panel", "Generator stacks with View and Tracer", function(v)
+gensPanel.show(v)
+if v then task.spawn(doScan) end
+end, "gens")
+gensPanel.onHide = function()
+gensRow.set(false)
+saved.toggles.gens = false
+save()
+end
+ui.run(function()
+local prev = {}
+ui.uiHidden = false
+ui.onUiToggle = function()
+ui.uiHidden = not ui.uiHidden
+if ui.uiHidden then
+prev = { win = ui.isOpen(), actions = actionsPanel.open, players = playersPanel.open, gens = gensPanel.open }
+if prev.win then ui.toggleWindow() end
+if prev.actions then actionsPanel.show(false) end
+if prev.players then playersPanel.show(false) end
+if prev.gens then gensPanel.show(false) end
+else
+if prev.win and not ui.isOpen() then ui.toggleWindow() end
+if prev.actions then actionsPanel.show(true) end
+if prev.players then playersPanel.show(true) end
+if prev.gens then gensPanel.show(true) task.spawn(doScan) end
+end
+ui.paintUiToggle(ui.uiHidden)
+end
+end)
+ui.run(function() -- Auto tab order
+local order = {}
+for _, f in ipairs(ui.farmFrames or {}) do order[#order + 1] = f end
+for _, r in ipairs({ ui.bossRow, bagsRow, ui.sunRow, ui.multiRow, walkRow, afkRow, feverRow, ui.largeStarRow, ui.rejoinRow }) do
+if r and r.row then order[#order + 1] = r.row end
+end
+for i, f in ipairs(order) do f.LayoutOrder = i end
+end)
+for _, r in ipairs({
+{ "swing",    swingRow,    false },
+{ "bomb",     bombRow,     false },
+{ "bags",     bagsRow,     false },
+{ "speed",    speedRow,    false },
+{ "prestige", prestigeRow, false },
+{ "rubies",   rubiesRow,   false },
+{ "lp_Juggernaut", lpRows.Juggernaut, false },
+{ "lp_Raider", lpRows.Raider, false },
+{ "lp_Mechanic", lpRows.Mechanic, false },
+{ "lp_Magnet", lpRows.Magnet, false },
+{ "lp_SuperBeacon", lpRows.SuperBeacon, false },
+{ "pp_Duplicator", lpRows.Duplicator, false },
+{ "pp_HyperMagnet", lpRows.HyperMagnet, false },
+{ "pp_JuggernautPlus", lpRows.JuggernautPlus, false },
+{ "pp_RaiderPlus", lpRows.RaiderPlus, false },
+{ "pp_Specialist", lpRows.Specialist, false },
+{ "pp_Tycoonist", lpRows.Tycoonist, false },
+{ "walk",     walkRow,     false },
+{ "bosses",   ui.bossRow,  false },
+{ "sun",      ui.sunRow,   false },
+{ "multi",    ui.multiRow, false },
+{ "afk",      afkRow,      false },
+{ "fever",    feverRow,    false },
+{ "largestar", ui.largeStarRow, false },
+{ "rejoin",    ui.rejoinRow, false },
+{ "actions",  actionsRow,  true  },
+{ "players",  playersRow,  true  },
+{ "gens",     gensRow,     true  },
+}) do
+if wantOn(r[1], r[3]) then r[2].fire(true) end
+end
+task.spawn(doScan)
+if saved.tab == "Misc" or saved.tab == "HUD" then saved.tab = "UI" end
+ui.selectTab(saved.tab or "UI")
+if saved.tab ~= "Main" and saved.tab ~= "Auto" and saved.tab ~= "Stats" and saved.tab ~= "Special" and saved.tab ~= "UI" then
+ui.selectTab("UI")
+end
+if alive and saved.windowOpen ~= false and not ui.isOpen() then ui.toggleWindow(true) end
+save()
+print("[Albanians Essentials] Loaded. Click the AE button to open the menu. Settings file: " .. SAVE_FILE)
